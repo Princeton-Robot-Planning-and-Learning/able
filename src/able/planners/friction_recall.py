@@ -87,6 +87,67 @@ def decode_plan(row: NDArray[np.float64]) -> list[StoredPush]:
     return pushes
 
 
+@dataclass(frozen=True, eq=False)
+class PlanKernelModel(ConditionalModel):
+    """Predicts a task's plan as a kernel-weighted mean of its stored plans for
+    similar days.
+
+    The input's first num_exact_dims entries (the task) must match a stored plan's.
+    Among those plans, each weighs exp(-d^2 / 2), where d is its distance to the
+    input with every other entry scaled by its bandwidth. The heaviest plan is the
+    template, and the mean is over the plans with as many pushes as it whose every
+    stop lies within max_stop_gap (m) of the template's: speeds and stops by their
+    weights, headings on the circle, and stances from the template. So plans that
+    take another route never mix.
+    """
+
+    bandwidths: tuple[float, ...] = ()
+    num_exact_dims: int = 1
+    max_stop_gap: float = 0.4
+    x: NDArray[np.float64] | None = None
+    y: NDArray[np.float64] | None = None
+
+    def fit(self, dataset: Dataset) -> "PlanKernelModel":
+        """Keep the dataset's rows."""
+        assert len(dataset) > 0, "Need at least one row"
+        assert len(self.bandwidths) == dataset.x.shape[1] - self.num_exact_dims
+        return replace(self, x=dataset.x.copy(), y=dataset.y.copy())
+
+    def sample(
+        self, x: NDArray[np.float64], num_samples: int, rng: np.random.Generator
+    ) -> NDArray[np.float64]:
+        """The predicted plan for x as one row, or no rows if no plan matches."""
+        del rng  # unused because the prediction is deterministic
+        if self.x is None or self.y is None or num_samples < 1:
+            return np.zeros((0, 0))
+        k = self.num_exact_dims
+        same = np.all(np.isclose(self.x[:, :k], x[:k]), axis=1)
+        if not same.any():
+            return np.zeros((0, 0))
+        xs, ys = self.x[same], self.y[same]
+        scaled = (xs[:, k:] - x[k:]) / np.asarray(self.bandwidths)
+        weights = np.exp(-0.5 * np.einsum("ij,ij->i", scaled, scaled))
+        plans = ys.reshape(len(ys), MAX_PLAN_PUSHES, PUSH_DIM)
+        template = plans[int(np.argmax(weights))]
+        num_pushes = int((~np.isnan(template[:, 0])).sum())
+        lengths = (~np.isnan(plans[:, :, 0])).sum(axis=1)
+        gaps = np.linalg.norm(
+            plans[:, :num_pushes, 3:5] - template[None, :num_pushes, 3:5], axis=2
+        )
+        compatible = (lengths == num_pushes) & np.all(
+            np.nan_to_num(gaps, nan=np.inf) <= self.max_stop_gap, axis=1
+        )
+        w = weights[compatible] / weights[compatible].sum()
+        chosen = plans[compatible][:, :num_pushes]
+        mean = template.copy()
+        angles = chosen[:, :, 0]
+        mean[:num_pushes, 0] = np.arctan2(w @ np.sin(angles), w @ np.cos(angles))
+        mean[:num_pushes, 1] = w @ chosen[:, :, 1]
+        mean[:num_pushes, 3] = w @ chosen[:, :, 3]
+        mean[:num_pushes, 4] = w @ chosen[:, :, 4]
+        return mean.reshape(1, -1)
+
+
 class FrictionReplayPolicy(Policy[FrictionState, Push]):
     """Replays a stored plan: push k goes at its stored speed, turned to stop as
     near as the believed frictions predict to where it stopped when planned. After
