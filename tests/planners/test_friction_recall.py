@@ -118,3 +118,36 @@ def test_robots_sleep(domain, make_robot, kwargs, tmp_path):
     robot.sleep(Budget(max_iterations=1), np.random.default_rng(0))
     if make_robot is not make_friction_calendar_scratch_robot:
         assert len(robot.learner.dataset) <= 1
+
+
+def test_plan_kernel_averages_plans_of_the_same_route():
+    """The kernel model averages a task's plans with the template's route, by their
+    weights, and leaves out other routes and other tasks."""
+    # pylint: disable-next=import-outside-toplevel
+    from able.models.base import Dataset
+    from able.planners.friction_recall import (  # pylint: disable=import-outside-toplevel
+        PlanKernelModel,
+    )
+
+    near = [
+        StoredPush(0.1, 1.0, None, (1.0, 1.0)),
+        StoredPush(0.2, 0.5, 0.0, (2.0, 1.0)),
+    ]
+    far = [
+        StoredPush(0.3, 1.2, None, (1.1, 1.0)),
+        StoredPush(0.4, 0.7, 0.0, (2.2, 1.0)),
+    ]
+    other_route = [StoredPush(2.0, 1.0, None, (0.0, 3.0))]
+    rows = np.stack([encode_plan(p) for p in (near, far, other_route, near)])
+    x = np.array([[0, 0.0, 0, 0], [0, 0.2, 0, 0], [0, 0.5, 0, 0], [1, 0.1, 0, 0]])
+    model = PlanKernelModel(bandwidths=(0.1, 0.1, 0.1)).fit(
+        Dataset(x=x, y=rows, costs=np.zeros(4), groups=np.arange(4))
+    )
+    plan = decode_plan(
+        model.sample(np.array([0, 0.1, 0, 0]), 1, np.random.default_rng(0))[0]
+    )
+    assert len(plan) == 2
+    assert np.isclose(plan[1].stop[0], 2.1) and np.isclose(plan[0].angle, 0.2)
+    assert plan[1].stance == 0.0
+    nothing = model.sample(np.array([2, 0.1, 0, 0]), 1, np.random.default_rng(0))
+    assert len(nothing) == 0

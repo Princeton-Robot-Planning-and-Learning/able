@@ -54,6 +54,9 @@ tube: null
 # resolution of the day's slick, for r = 0, 1, 2, measured on two other routines
 # (experiments/friction_calendar/probe_replay.py); with tube 0.1: [0.97, 0.48, 0.18].
 tier_values: [1.0, 0.61, 0.37]
+# nearest (replay the nearest day's stored plan) or kernel (a plan averaged from the
+# stored plans for similar days).
+plan_model: nearest
 # Whether training plans take a finishing shot when one stops the puck in the goal.
 finish: false
 # Where training plans are stored and shared between runs, or null.
