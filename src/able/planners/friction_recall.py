@@ -39,7 +39,10 @@ class RecallParams:
     planned. Robust training plans search each push under the whole training
     belief, rather than its mean frictions alone. With finish, a training plan
     takes a finishing shot (see finishing_shot()) whenever one stops the puck in
-    the goal, and searches otherwise."""
+    the goal, and searches otherwise. A replayed push may also change its speed by
+    up to a factor of exp(max_speed_change) either way, and with replay_finish a
+    replay takes a finishing shot whenever the believed frictions say one stops the
+    puck in today's goal."""
 
     model: ConditionalModel = field(default_factory=ExactMatchCache)
     training: bool = False
@@ -49,6 +52,8 @@ class RecallParams:
     tube: float | None = None
     robust: bool = False
     finish: bool = False
+    max_speed_change: float = 0.0
+    replay_finish: bool = False
 
 
 @dataclass(frozen=True)
@@ -101,8 +106,12 @@ class FrictionReplayPolicy(Policy[FrictionState, Push]):
         goal: tuple[float, float],
         max_turn: float,
         tube: float | None = None,
+        max_speed_change: float = 0.0,
+        replay_finish: bool = False,
     ) -> None:
         self.pushes = pushes
+        self._max_speed_change = max_speed_change
+        self._replay_finish = replay_finish
         self._planner = planner
         self._frictions = frictions
         self._goal = goal
@@ -116,12 +125,19 @@ class FrictionReplayPolicy(Policy[FrictionState, Push]):
             planned = np.array(self.pushes[state.pushes - 1].stop)
             if np.linalg.norm(state.puck_array - planned) > self._tube:
                 return NO_PUSH
+        if self._replay_finish:
+            shot = self._planner.finishing_shot(
+                state.puck_array, self._frictions, self._goal, fast=True
+            )
+            if shot is not None:
+                return shot
         push = self._planner.aim(
             state.puck_array,
             self.pushes[state.pushes],
             self._frictions,
             self._goal,
             self._max_turn,
+            self._max_speed_change,
         )
         return NO_PUSH if push is None else push
 
@@ -249,20 +265,28 @@ class FrictionRecallPlanner(
         frictions: NDArray[np.float64],
         goal: tuple[float, float],
         max_turn: float,
+        max_speed_change: float = 0.0,
     ) -> Push | None:
-        """The stored push at its speed, turned by up to max_turn so that the
-        frictions stop the puck nearest where it stopped when planned, keeping clear
-        of holes; or None if no turn is feasible."""
+        """The stored push turned by up to max_turn, and its speed scaled by up to
+        exp(max_speed_change) either way, so that the frictions stop the puck
+        nearest where it stopped when planned, keeping clear of holes; or None if no
+        turn is feasible. Among stops within a centimeter, smaller turns and speed
+        changes win."""
         target = np.array(stored.stop)
         stances = [stored.stance] + sorted(
             (float(s) for s in self.pomdp.stances),
             key=lambda s: abs(s - (stored.stance or 0.0)),
         )
 
-        def score(turn: float) -> tuple[float, Push | None]:
+        phys = self._model.world.physics
+
+        def score(turn: float, change: float = 0.0) -> tuple[float, Push | None]:
             angle = stored.angle + turn
+            speed = float(
+                np.clip(stored.speed * math.exp(change), phys.min_speed, phys.max_speed)
+            )
             for stance in stances:
-                push = Push(angle, stored.speed, stance)
+                push = Push(angle, speed, stance)
                 outcome = self.predict_stop(puck, push, frictions, goal)
                 if outcome is None:
                     continue
@@ -272,30 +296,48 @@ class FrictionRecallPlanner(
                 return float(np.linalg.norm(stop - target)), push
             return math.inf, None
 
-        def rank(cost: float, turn: float) -> tuple[float, float]:
-            # Stops within a centimeter are equally good, and smaller turns better.
-            return (round(cost, 2) if math.isfinite(cost) else math.inf, abs(turn))
+        def rank(cost: float, turn: float, change: float) -> tuple[float, float]:
+            # Stops within a centimeter are equally good, and smaller moves better
+            # (a radian of turn counts as much as doubling the speed).
+            rounded = round(cost, 2) if math.isfinite(cost) else math.inf
+            return (rounded, abs(turn) + abs(change) / math.log(2.0))
 
-        best: tuple[tuple[float, float], Push | None, float] = (
+        best: tuple[tuple[float, float], Push | None, float, float] = (
             (math.inf, math.inf),
             None,
             0.0,
+            0.0,
         )
-        coarse = np.radians(2.0)
-        turns = np.arange(0.0, max_turn + 1e-9, coarse)
-        for turn in np.concatenate([turns, -turns[1:]]):
-            cost, push = score(float(turn))
-            if push is not None and rank(cost, turn) < best[0]:
-                best = (rank(cost, turn), push, float(turn))
+
+        def consider(turns: NDArray[np.float64], changes: NDArray[np.float64]) -> None:
+            nonlocal best
+            for turn in turns:
+                if abs(turn) > max_turn + 1e-9:
+                    continue
+                for change in changes:
+                    if abs(change) > max_speed_change + 1e-9:
+                        continue
+                    cost, push = score(float(turn), float(change))
+                    key = rank(cost, turn, change)
+                    if push is not None and key < best[0]:
+                        best = (key, push, float(turn), float(change))
+
+        turns = np.arange(0.0, max_turn + 1e-9, np.radians(2.0))
+        coarse_change = 0.04
+        changes = np.arange(0.0, max_speed_change + 1e-9, coarse_change)
+        consider(
+            np.concatenate([turns, -turns[1:]]), np.concatenate([changes, -changes[1:]])
+        )
         if best[1] is None:
             return None
-        center = best[2]
-        for turn in center + np.radians(np.arange(-2.0, 2.0 + 1e-9, 0.1)):
-            if abs(turn) > max_turn + 1e-9:
-                continue
-            cost, push = score(float(turn))
-            if push is not None and rank(cost, turn) < best[0]:
-                best = (rank(cost, turn), push, float(turn))
+        consider(
+            best[2] + np.radians(np.arange(-2.0, 2.0 + 1e-9, 0.1)), np.array([best[3]])
+        )
+        if max_speed_change > 0:
+            consider(
+                np.array([best[2]]),
+                best[3] + np.arange(-coarse_change, coarse_change + 1e-9, 0.004),
+            )
         return best[1]
 
     def _recall(
@@ -316,7 +358,14 @@ class FrictionRecallPlanner(
                 "The stored plan does not reach the goal", {"num_sims": 1.0}
             )
         return FrictionReplayPolicy(
-            self, pushes, frictions, task.goal, params.max_turn, params.tube
+            self,
+            pushes,
+            frictions,
+            task.goal,
+            params.max_turn,
+            params.tube,
+            params.max_speed_change,
+            params.replay_finish,
         )
 
     def replays(
@@ -326,11 +375,24 @@ class FrictionRecallPlanner(
         frictions: NDArray[np.float64],
         params: RecallParams,
     ) -> bool:
-        """Whether the plan, each push aimed (see aim()), stops the puck in the goal
-        under the frictions, staying within the tube if there is one."""
+        """Whether the plan, each push aimed (see aim()) or a finishing shot taken
+        with replay_finish, stops the puck in the goal under the frictions, staying
+        within the tube if there is one."""
         puck = task.initial_state.puck_array
         for stored in pushes:
-            push = self.aim(puck, stored, frictions, task.goal, params.max_turn)
+            if params.replay_finish and (
+                self.finishing_shot(puck, frictions, task.goal, fast=True)
+                is not None
+            ):
+                return True
+            push = self.aim(
+                puck,
+                stored,
+                frictions,
+                task.goal,
+                params.max_turn,
+                params.max_speed_change,
+            )
             outcome = (
                 None
                 if push is None
@@ -381,7 +443,10 @@ class FrictionRecallPlanner(
                 belief if params.robust else None,
                 params.finish,
             )
-            if found is not None and self.replays(task, found, frictions, params):
+            # Checked as a plain replay, so stored plans do not depend on how
+            # replays may adapt.
+            strict = replace(params, max_speed_change=0.0, replay_finish=False)
+            if found is not None and self.replays(task, found, frictions, strict):
                 break
             found = None
         if path is not None:
@@ -403,11 +468,16 @@ class FrictionRecallPlanner(
         puck: NDArray[np.float64],
         frictions: NDArray[np.float64],
         goal: tuple[float, float],
+        fast: bool = False,
     ) -> Push | None:
         """The push that the frictions stop nearest the goal's center, among those
-        within 30 degrees of the goal's direction, if any stops in the goal."""
+        within 30 degrees of the goal's direction, if any stops in the goal. With
+        fast, it searches a grid six times coarser and then refines around the best
+        shot there, so it may miss a shot that only the fine grid finds."""
         phys = self._model.world.physics
         toward = math.atan2(goal[1] - puck[1], goal[0] - puck[0])
+        if fast:
+            return self._fast_finishing_shot(puck, frictions, goal, toward)
         best: tuple[float, Push | None] = (math.inf, None)
         for turn in np.radians(np.arange(-30.0, 30.0 + 1e-9, 1.0)):
             for speed in np.linspace(phys.min_speed, phys.max_speed, 60):
@@ -419,6 +489,44 @@ class FrictionRecallPlanner(
                 if miss < best[0]:
                     best = (miss, push)
         return best[1]
+
+    def _fast_finishing_shot(
+        self,
+        puck: NDArray[np.float64],
+        frictions: NDArray[np.float64],
+        goal: tuple[float, float],
+        toward: float,
+    ) -> Push | None:
+        phys = self._model.world.physics
+        speed_step = (phys.max_speed - phys.min_speed) / 19
+
+        def best_of(turns, speeds):
+            best: tuple[float, Push | None] = (math.inf, None)
+            for turn in turns:
+                for speed in speeds:
+                    if not phys.min_speed <= speed <= phys.max_speed:
+                        continue
+                    push = Push(round(toward + float(turn), 4), round(float(speed), 4))
+                    outcome = self.predict_stop(puck, push, frictions, goal)
+                    if outcome is None or outcome[1] == HOLE:
+                        continue
+                    miss = float(np.linalg.norm(outcome[0] - np.asarray(goal)))
+                    if outcome[1] == GOAL and miss < best[0]:
+                        best = (miss, push)
+            return best
+
+        _, coarse = best_of(
+            np.radians(np.arange(-30.0, 30.0 + 1e-9, 3.0)),
+            np.linspace(phys.min_speed, phys.max_speed, 20),
+        )
+        if coarse is None:
+            return None
+        turn = coarse.angle - toward
+        _, fine = best_of(
+            turn + np.radians(np.arange(-3.0, 3.0 + 1e-9, 0.5)),
+            coarse.speed + np.linspace(-speed_step, speed_step, 7),
+        )
+        return fine or coarse
 
     def _search(
         self,

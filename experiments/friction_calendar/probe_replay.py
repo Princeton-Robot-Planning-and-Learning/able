@@ -85,6 +85,9 @@ def probe(job):
         night_sims=args.night_sims,
         finish=args.finish,
     )
+    adapt = dict(
+        max_speed_change=args.max_speed_change, replay_finish=args.replay_finish
+    )
     rows = []
     for exercise in range(tasks.num_exercises):
         task = tasks.get_task(exercise, plan_day * args.grid)
@@ -111,7 +114,7 @@ def probe(job):
             )
             continue
         cache = default.model.fit(planner.get_plan_examples(task, plan_belief, policy))
-        params = dataclasses.replace(default, model=cache)
+        params = dataclasses.replace(default, model=cache, **adapt)
         for steps in range(args.max_steps + 1):
             for _ in range(args.replays_per_step):
                 day = _day_at(rng, plan_day, steps, top)
@@ -139,6 +142,7 @@ def probe(job):
                         check, check_dev = 1, max(devs)
                         break
                     devs.append(float(np.linalg.norm(puck - np.array(stored.stop))))
+                check = int(planner.replays(task, policy.pushes, frictions, params))
                 if check:
                     replay = planner.plan(
                         task, belief, params, Budget(max_iterations=1), rng
@@ -209,6 +213,8 @@ def main() -> None:
     parser.add_argument("--survey-stddev", type=float, default=0.05)
     parser.add_argument("--goal-shift", type=float, default=0.0)
     parser.add_argument("--finish", action="store_true")
+    parser.add_argument("--max-speed-change", type=float, default=0.0)
+    parser.add_argument("--replay-finish", action="store_true")
     parser.add_argument("--routines-file", default=ROUTINES_PATH.name)
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--out", type=Path, required=True)

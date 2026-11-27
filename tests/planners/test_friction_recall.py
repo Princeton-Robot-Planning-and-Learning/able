@@ -118,3 +118,31 @@ def test_robots_sleep(domain, make_robot, kwargs, tmp_path):
     robot.sleep(Budget(max_iterations=1), np.random.default_rng(0))
     if make_robot is not make_friction_calendar_scratch_robot:
         assert len(robot.learner.dataset) <= 1
+
+
+def test_speed_change_aims_nearer_on_a_slicker_day(domain, tmp_path):
+    """Under frictions three steps slicker than planned, pushes from where the plan
+    left the puck stop as near where they stopped when planned if they may change
+    their speed as if they may only turn, and some stop much nearer."""
+    planner, tasks = _make_friction_calendar_planner(domain, 0.1, 500, 0, str(tmp_path))
+    task, belief = tasks.get_tasks()[0], domain.initial_belief
+    training = planner.get_training_params(planner.get_default_params())
+    policy = planner.plan(task, belief, training, Budget(), np.random.default_rng(0))
+    slick = np.asarray(belief.mean) * np.exp(-0.3)
+
+    def miss(puck, stored, max_speed_change):
+        push = planner.aim(
+            puck, stored, slick, task.goal, np.radians(20.0), max_speed_change
+        )
+        stop, _ = planner.predict_stop(puck, push, slick, task.goal)
+        return float(np.linalg.norm(stop - np.array(stored.stop)))
+
+    starts = [task.initial_state.puck_array] + [
+        np.array(p.stop) for p in policy.pushes[:-1]
+    ]
+    gains = [
+        miss(puck, stored, 0.0) - miss(puck, stored, 0.2)
+        for puck, stored in zip(starts, policy.pushes)
+    ]
+    assert min(gains) > -0.01
+    assert max(gains) > 0.02
