@@ -60,6 +60,7 @@ def probe(job):
         survey_stddev=args.survey_stddev,
         goal_shift=args.goal_shift,
         routines=args.routines_file,
+        num_holes=args.num_holes,
     )
     tasks = domain.task_distribution
     assert isinstance(tasks, FrictionCalendarTaskDistribution)
@@ -215,6 +216,7 @@ def main() -> None:
     parser.add_argument("--finish", action="store_true")
     parser.add_argument("--max-speed-change", type=float, default=0.0)
     parser.add_argument("--replay-finish", action="store_true")
+    parser.add_argument("--num-holes", type=int, default=4)
     parser.add_argument("--routines-file", default=ROUTINES_PATH.name)
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--out", type=Path, required=True)

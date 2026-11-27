@@ -65,6 +65,7 @@ def run(job):
         calendar_seed % 8,
         calendar=args.calendar,
         step=args.step,
+        grid=args.grid,
         max_slick=args.max_slick,
         calendar_seed=calendar_seed,
         notice=args.notice,
@@ -84,6 +85,7 @@ def run(job):
             planning_budget=budgets,
             horizon=args.lookahead,
         )
+    kwargs.update(key_resolution=args.grid)
     if "rule" in kwargs:
         kwargs.update(
             num_units=args.units,
@@ -142,6 +144,7 @@ def main() -> None:
     parser.add_argument("--first-radius", type=int, default=0)
     parser.add_argument("--units", type=int, default=4)
     parser.add_argument("--step", type=float, default=0.2)
+    parser.add_argument("--grid", type=float, default=0.1)
     parser.add_argument("--max-slick", type=float, default=1.0)
     parser.add_argument("--calendar", default="uneven")
     parser.add_argument("--notice", default="run")
