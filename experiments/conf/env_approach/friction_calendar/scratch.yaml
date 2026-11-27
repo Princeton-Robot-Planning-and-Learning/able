@@ -6,3 +6,5 @@ seed: ${seed}
 plan_dir: ${plan_dir}
 tube: ${tube}
 finish: ${finish}
+max_speed_change: ${max_speed_change}
+last_to_goal: ${last_to_goal}

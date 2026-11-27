@@ -87,7 +87,9 @@ def probe(job):
         finish=args.finish,
     )
     adapt = dict(
-        max_speed_change=args.max_speed_change, replay_finish=args.replay_finish
+        max_speed_change=args.max_speed_change,
+        replay_finish=args.replay_finish,
+        last_to_goal=args.last_to_goal,
     )
     rows = []
     for exercise in range(tasks.num_exercises):
@@ -216,6 +218,7 @@ def main() -> None:
     parser.add_argument("--finish", action="store_true")
     parser.add_argument("--max-speed-change", type=float, default=0.0)
     parser.add_argument("--replay-finish", action="store_true")
+    parser.add_argument("--last-to-goal", action="store_true")
     parser.add_argument("--num-holes", type=int, default=4)
     parser.add_argument("--routines-file", default=ROUTINES_PATH.name)
     parser.add_argument("--workers", type=int, default=8)

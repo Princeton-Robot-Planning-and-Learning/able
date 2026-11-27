@@ -1673,6 +1673,8 @@ def _make_friction_calendar_planner(
     plan_dir: str | None,
     tube: float | None = None,
     finish: bool = False,
+    max_speed_change: float = 0.0,
+    last_to_goal: bool = False,
 ) -> tuple[FrictionRecallPlanner, FrictionCalendarTaskDistribution]:
     """The recalling planner, whose plan cache holds one plan per task and day type
     and lends the nearest day's, and the calendar's task distribution. A replay
@@ -1701,6 +1703,8 @@ def _make_friction_calendar_planner(
         night_sims=night_sims,
         tube=tube,
         finish=finish,
+        max_speed_change=max_speed_change,
+        last_to_goal=last_to_goal,
     )
     planner = FrictionRecallPlanner(
         env_model,
@@ -1720,13 +1724,23 @@ def make_friction_calendar_scratch_robot(
     plan_dir: str | None = None,
     tube: float | None = None,
     finish: bool = False,
+    max_speed_change: float = 0.0,
+    last_to_goal: bool = False,
     recorder: CycleRecorder[FrictionState, FrictionTask, ArmArray] | None = None,
 ) -> FrictionRobot:
     """A robot for the friction calendar that has no stored plans and never
     learns."""
     del recorder  # unused because the robot imagines nothing while it sleeps
     planner, tasks = _make_friction_calendar_planner(
-        domain, key_resolution, night_sims, seed, plan_dir, tube, finish
+        domain,
+        key_resolution,
+        night_sims,
+        seed,
+        plan_dir,
+        tube,
+        finish,
+        max_speed_change,
+        last_to_goal,
     )
     env_model = domain.env_model
     assert isinstance(env_model, FrictionModel)
@@ -1752,9 +1766,19 @@ def _make_friction_calendar_learning_robot(
     plan_dir: str | None,
     tube: float | None,
     finish: bool,
+    max_speed_change: float,
+    last_to_goal: bool,
 ) -> FrictionRobot:
     planner, tasks = _make_friction_calendar_planner(
-        domain, key_resolution, night_sims, seed, plan_dir, tube, finish
+        domain,
+        key_resolution,
+        night_sims,
+        seed,
+        plan_dir,
+        tube,
+        finish,
+        max_speed_change,
+        last_to_goal,
     )
     env_model = domain.env_model
     assert isinstance(env_model, FrictionModel)
@@ -1781,6 +1805,8 @@ def make_friction_calendar_current_belief_robot(
     plan_dir: str | None = None,
     tube: float | None = None,
     finish: bool = False,
+    max_speed_change: float = 0.0,
+    last_to_goal: bool = False,
     recorder: CycleRecorder[FrictionState, FrictionTask, ArmArray] | None = None,
 ) -> FrictionRobot:
     """A robot for the friction calendar whose units all train under its forecast
@@ -1796,6 +1822,8 @@ def make_friction_calendar_current_belief_robot(
         plan_dir,
         tube,
         finish,
+        max_speed_change,
+        last_to_goal,
     )
 
 
@@ -1812,6 +1840,8 @@ def make_friction_calendar_dreaming_robot(
     plan_dir: str | None = None,
     tube: float | None = None,
     finish: bool = False,
+    max_speed_change: float = 0.0,
+    last_to_goal: bool = False,
     recorder: CycleRecorder[FrictionState, FrictionTask, ArmArray] | None = None,
 ) -> FrictionRobot:
     """A robot for the friction calendar that trains under the beliefs it forecasts
@@ -1827,6 +1857,8 @@ def make_friction_calendar_dreaming_robot(
         plan_dir,
         tube,
         finish,
+        max_speed_change,
+        last_to_goal,
     )
 
 
@@ -1844,6 +1876,8 @@ def make_friction_calendar_belief_coverage_robot(
     plan_dir: str | None = None,
     tube: float | None = None,
     finish: bool = False,
+    max_speed_change: float = 0.0,
+    last_to_goal: bool = False,
     recorder: CycleRecorder[FrictionState, FrictionTask, ArmArray] | None = None,
 ) -> FrictionRobot:
     """A robot for the friction calendar that trains under the farthest of
@@ -1864,6 +1898,8 @@ def make_friction_calendar_belief_coverage_robot(
         plan_dir,
         tube,
         finish,
+        max_speed_change,
+        last_to_goal,
     )
 
 
@@ -1886,6 +1922,8 @@ def make_friction_calendar_allocation_robot(
     plan_dir: str | None = None,
     tube: float | None = None,
     finish: bool = False,
+    max_speed_change: float = 0.0,
+    last_to_goal: bool = False,
     recorder: CycleRecorder[FrictionState, FrictionTask, ArmArray] | None = None,
 ) -> FrictionRobot:
     """A robot for the friction calendar that splits each sleep's num_units among
@@ -1927,6 +1965,8 @@ def make_friction_calendar_allocation_robot(
         plan_dir,
         tube,
         finish,
+        max_speed_change,
+        last_to_goal,
     )
 
 

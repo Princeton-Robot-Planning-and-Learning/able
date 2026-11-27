@@ -42,7 +42,9 @@ class RecallParams:
     the goal, and searches otherwise. A replayed push may also change its speed by
     up to a factor of exp(max_speed_change) either way, and with replay_finish a
     replay takes a finishing shot whenever the believed frictions say one stops the
-    puck in today's goal."""
+    puck in today's goal. With last_to_goal, a replay aims the plan's last push at
+    today's goal's center instead of where it stopped when planned, since the goal
+    may have moved since."""
 
     model: ConditionalModel = field(default_factory=ExactMatchCache)
     training: bool = False
@@ -54,6 +56,7 @@ class RecallParams:
     finish: bool = False
     max_speed_change: float = 0.0
     replay_finish: bool = False
+    last_to_goal: bool = False
 
 
 @dataclass(frozen=True)
@@ -108,10 +111,12 @@ class FrictionReplayPolicy(Policy[FrictionState, Push]):
         tube: float | None = None,
         max_speed_change: float = 0.0,
         replay_finish: bool = False,
+        last_to_goal: bool = False,
     ) -> None:
         self.pushes = pushes
         self._max_speed_change = max_speed_change
         self._replay_finish = replay_finish
+        self._last_to_goal = last_to_goal
         self._planner = planner
         self._frictions = frictions
         self._goal = goal
@@ -138,6 +143,9 @@ class FrictionReplayPolicy(Policy[FrictionState, Push]):
             self._goal,
             self._max_turn,
             self._max_speed_change,
+            self._goal
+            if self._last_to_goal and state.pushes == len(self.pushes) - 1
+            else None,
         )
         return NO_PUSH if push is None else push
 
@@ -266,13 +274,14 @@ class FrictionRecallPlanner(
         goal: tuple[float, float],
         max_turn: float,
         max_speed_change: float = 0.0,
+        target: tuple[float, float] | None = None,
     ) -> Push | None:
         """The stored push turned by up to max_turn, and its speed scaled by up to
         exp(max_speed_change) either way, so that the frictions stop the puck
-        nearest where it stopped when planned, keeping clear of holes; or None if no
-        turn is feasible. Among stops within a centimeter, smaller turns and speed
-        changes win."""
-        target = np.array(stored.stop)
+        nearest the target (by default, where it stopped when planned), keeping
+        clear of holes; or None if no turn is feasible. Among stops within a
+        centimeter, smaller turns and speed changes win."""
+        target_at = np.array(stored.stop if target is None else target)
         stances = [stored.stance] + sorted(
             (float(s) for s in self.pomdp.stances),
             key=lambda s: abs(s - (stored.stance or 0.0)),
@@ -293,7 +302,7 @@ class FrictionRecallPlanner(
                 stop, kind = outcome
                 if kind == HOLE:
                     return math.inf, push
-                return float(np.linalg.norm(stop - target)), push
+                return float(np.linalg.norm(stop - target_at)), push
             return math.inf, None
 
         def rank(cost: float, turn: float, change: float) -> tuple[float, float]:
@@ -366,6 +375,7 @@ class FrictionRecallPlanner(
             params.tube,
             params.max_speed_change,
             params.replay_finish,
+            params.last_to_goal,
         )
 
     def replays(
@@ -375,11 +385,12 @@ class FrictionRecallPlanner(
         frictions: NDArray[np.float64],
         params: RecallParams,
     ) -> bool:
-        """Whether the plan, each push aimed (see aim()) or a finishing shot taken
-        with replay_finish, stops the puck in the goal under the frictions, staying
-        within the tube if there is one."""
+        """Whether the plan, each push aimed (see aim()), the last at the goal with
+        last_to_goal, or a finishing shot taken with replay_finish, stops the puck
+        in the goal under the frictions, staying within the tube if there is
+        one."""
         puck = task.initial_state.puck_array
-        for stored in pushes:
+        for k, stored in enumerate(pushes):
             if params.replay_finish and (
                 self.finishing_shot(puck, frictions, task.goal, fast=True)
                 is not None
@@ -392,6 +403,7 @@ class FrictionRecallPlanner(
                 task.goal,
                 params.max_turn,
                 params.max_speed_change,
+                task.goal if params.last_to_goal and k == len(pushes) - 1 else None,
             )
             outcome = (
                 None
@@ -445,7 +457,9 @@ class FrictionRecallPlanner(
             )
             # Checked as a plain replay, so stored plans do not depend on how
             # replays may adapt.
-            strict = replace(params, max_speed_change=0.0, replay_finish=False)
+            strict = replace(
+                params, max_speed_change=0.0, replay_finish=False, last_to_goal=False
+            )
             if found is not None and self.replays(task, found, frictions, strict):
                 break
             found = None

@@ -56,5 +56,9 @@ tube: null
 tier_values: [1.0, 0.61, 0.37]
 # Whether training plans take a finishing shot when one stops the puck in the goal.
 finish: false
+# Replays may scale a push's speed by up to exp(max_speed_change), and with
+# last_to_goal aim the last push at today's goal (see RecallParams).
+max_speed_change: 0.0
+last_to_goal: false
 # Where training plans are stored and shared between runs, or null.
 plan_dir: ${oc.env:FRICTION_CALENDAR_PLANS,null}
