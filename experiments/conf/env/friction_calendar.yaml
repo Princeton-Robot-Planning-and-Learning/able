@@ -54,6 +54,10 @@ tube: null
 # resolution of the day's slick, for r = 0, 1, 2, measured on two other routines
 # (experiments/friction_calendar/probe_replay.py); with tube 0.1: [0.97, 0.48, 0.18].
 tier_values: [1.0, 0.61, 0.37]
+# Whether the allocation rules count a day per task instead of all-or-nothing;
+# tier_values are then each task's chances (moving goals: [0.995, 0.8, 0.51,
+# 0.29, 0.17]).
+task_credit: false
 # nearest (replay the nearest day's stored plan) or kernel (a plan averaged from the
 # stored plans for similar days).
 plan_model: nearest
