@@ -12,6 +12,7 @@ On threeroutes with the map's two holes (lowest friction 0.024):
 - green: puck (2.85, 0.65), heading 10 deg, 0.80 m/s (right of the (2.6, 1.0) hole)
 """
 
+import dataclasses
 import math
 from dataclasses import dataclass
 from functools import lru_cache
@@ -188,9 +189,14 @@ class ProbeSimulator:
         goal_radius: float = 0.3,
         num_floors: int = 3,
         maze: str = "threeroutes",
+        noise: bool = True,
     ) -> None:
         self._sim = sim
-        self.world = make_world(num_holes, goal_radius, num_floors, maze)
+        self.world = make_world(num_holes, goal_radius, num_floors, maze, noise, noise)
+        if not noise:
+            # The robot also reads a probe's release speed exactly.
+            physics = dataclasses.replace(self.world.physics, speed_obs_noise=1e-4)
+            self.world = PuckWorld(self.world.puck_map, physics)
         self._env: Any = None
 
     @property

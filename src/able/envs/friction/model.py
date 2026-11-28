@@ -133,7 +133,14 @@ class FrictionModel(
         )
         self._horizon = horizon
         self._sim: Any = None
-        self._probes = ProbeSimulator(sim, num_holes, goal_radius, num_floors, maze)
+        self._probes = ProbeSimulator(
+            sim,
+            num_holes,
+            goal_radius,
+            num_floors,
+            maze,
+            strike_noise or measurement_noise,
+        )
 
     @property
     def horizon(self) -> int:

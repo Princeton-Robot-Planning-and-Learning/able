@@ -37,7 +37,7 @@ from able.envs.friction.sites import (
     make_route_usage,
 )
 from able.envs.friction.tasks import FrictionDomain, make_prior_belief
-from able.envs.friction.world import DEFAULT_FRICTION_PRIOR, Push
+from able.envs.friction.world import DEFAULT_FRICTION_PRIOR, PuckWorld, Push
 from able.envs.human_reach.model import ReachAction, ReachModel, ReachState, ReachTask
 from able.envs.human_reach.query import ReachQuery, ReachResponse
 from able.envs.human_reach.tasks import ReachDomain
@@ -1712,6 +1712,19 @@ def _make_friction_calendar_planner(
     return planner, tasks
 
 
+def _make_friction_calendar_updater(
+    env_model: FrictionModel, tasks: FrictionCalendarTaskDistribution
+) -> tuple[CalendarFrictionBeliefUpdater, WeatherGatherer]:
+    """The belief updater and the gatherer, which looks outside each morning and
+    then probes the floor it is least sure of within the gathering budget. Probes
+    are as exact as the model's pushes, and the robot reads their release speed
+    exactly too."""
+    physics = dataclasses.replace(env_model.world.physics, speed_obs_noise=1e-4)
+    world = PuckWorld(env_model.world.puck_map, physics)
+    updater = CalendarFrictionBeliefUpdater(world, tasks)
+    return updater, WeatherGatherer(ProbeFloorGatherer(world, updater, min_std=0.001))
+
+
 def make_friction_calendar_scratch_robot(
     domain: FrictionDomain,
     key_resolution: float = 0.1,
@@ -1733,8 +1746,7 @@ def make_friction_calendar_scratch_robot(
     return _make_exercise_robot(
         domain,
         planner,
-        CalendarFrictionBeliefUpdater(env_model.world, tasks),
-        WeatherGatherer(),
+        *_make_friction_calendar_updater(env_model, tasks),
         None,
         None,
         1,
@@ -1761,8 +1773,7 @@ def _make_friction_calendar_learning_robot(
     return _make_exercise_robot(
         domain,
         planner,
-        CalendarFrictionBeliefUpdater(env_model.world, tasks),
-        WeatherGatherer(),
+        *_make_friction_calendar_updater(env_model, tasks),
         lambda dreamer, _: make_source(dreamer, tasks),
         CurrentBeliefSource(),
         1,

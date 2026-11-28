@@ -58,6 +58,8 @@ def run(job):
         notice=args.notice,
         weather=args.weather,
         rain_slick=args.rain_slick,
+        damp_slick=args.damp_slick,
+        damp_chances=tuple(args.damp_chances),
         num_days=max(40, args.days + args.lookahead + 1),
     )
     factory, extra = APPROACHES[name]
@@ -79,6 +81,7 @@ def run(job):
             first_radius=args.first_radius,
             day_type_steps=args.day_type_steps,
         )
+    kwargs["key_resolution"] = args.key_resolution
     robot = factory(domain, **kwargs)
     tasks = domain.task_distribution
     planner = robot.planner
@@ -133,8 +136,11 @@ def main() -> None:
     parser.add_argument("--max-slick", type=float, default=1.0)
     parser.add_argument("--calendar", default="uneven")
     parser.add_argument("--notice", default="run")
+    parser.add_argument("--key-resolution", type=float, default=0.1)
     parser.add_argument("--weather", action="store_true")
     parser.add_argument("--rain-slick", type=float, default=0.3)
+    parser.add_argument("--damp-slick", type=float, default=0.0)
+    parser.add_argument("--damp-chances", type=float, nargs=3, default=(0.4, 0.2, 0.4))
     parser.add_argument("--lookahead", type=int, default=4)
     parser.add_argument("--day-type-steps", type=int, default=1)
     parser.add_argument("--days", type=int, default=21)
@@ -161,6 +167,14 @@ def main() -> None:
             f"  {name:20s} slow-day {table[name].mean():.2f}  "
             f"task-success {success[name].mean():.2f}  (calendars 0-7: {first8:.2f})"
         )
+    pair = ("transfer_practice", "deliberate_practice")
+    if all(name in success for name in pair):
+        rng = np.random.default_rng(0)
+        for metric, values in (("task-success", success), ("slow-day", table)):
+            diffs = values[pair[0]] - values[pair[1]]
+            means = rng.choice(diffs, (10000, len(diffs))).mean(axis=1)
+            lo, hi = np.quantile(means, [0.025, 0.975])
+            print(f"  ours-DP {metric} {diffs.mean():+.3f} [{lo:+.3f}, {hi:+.3f}]")
 
 
 if __name__ == "__main__":

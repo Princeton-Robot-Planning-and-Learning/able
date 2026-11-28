@@ -17,6 +17,10 @@ env:
     # slicker per level of rain.
     weather: false
     rain_slick: 0.3
+    # The entrance is also mopped each morning, adding damp_slick per level of
+    # mopping, with these chances of levels 0, 1 and 2; 0 for no mopping.
+    damp_slick: 0.0
+    damp_chances: [0.4, 0.2, 0.4]
     # How far each zone's slick (log friction) moves per day.
     step: 0.2
     max_slick: 1.0

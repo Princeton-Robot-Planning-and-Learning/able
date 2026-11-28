@@ -137,20 +137,22 @@ FORECASTS = ((0.95, 0.05, 0.0), (0.7, 0.25, 0.05), (0.4, 0.4, 0.2))
 class Weather:
     """A forecast of rain for every day, the rain that falls, and what it does:
     each level of rain makes one zone (the entrance) slick_per_level slicker, up to
-    max_slick."""
+    max_slick. With damp_slick, each outcome is a level of rain and a level of
+    mopping (3 * rain + mop), and each level of mopping adds damp_slick more."""
 
     chances: NDArray[np.float64]
     levels: NDArray[np.int64]
     zone: int
     slick_per_level: float
     max_slick: float
+    damp_slick: float = 0.0
 
     def slick(self, schedule: NDArray[np.float64], level: int) -> NDArray[np.float64]:
-        """The day's slick per zone with the schedule and a level of rain."""
+        """The day's slick per zone with the schedule and an outcome."""
+        rain, mop = divmod(level, 3) if self.damp_slick > 0.0 else (level, 0)
         slick = np.array(schedule, dtype=np.float64)
-        slick[self.zone] = min(
-            self.max_slick, slick[self.zone] + level * self.slick_per_level
-        )
+        added = rain * self.slick_per_level + mop * self.damp_slick
+        slick[self.zone] = min(self.max_slick, slick[self.zone] + added)
         return np.round(slick, 6)
 
 
@@ -160,14 +162,24 @@ def sample_weather(
     slick_per_level: float,
     max_slick: float,
     rng: np.random.Generator,
+    damp_slick: float = 0.0,
+    damp_chances: tuple[float, float, float] = (0.4, 0.2, 0.4),
 ) -> Weather:
     """A random forecast (clear, cloudy or stormy) for each day, the rain drawn from
-    it, and a random entrance zone."""
+    it, and a random entrance zone. With damp_slick, the entrance is also mopped
+    each morning to a level drawn from damp_chances, unknown until then."""
     kinds = rng.integers(len(FORECASTS), size=num_days)
     chances = np.array([FORECASTS[k] for k in kinds])
-    levels = np.array([rng.choice(3, p=c) for c in chances], dtype=np.int64)
+    if damp_slick > 0.0:
+        chances = np.array([np.outer(c, damp_chances).ravel() for c in chances])
+    levels = np.array([rng.choice(len(c), p=c) for c in chances], dtype=np.int64)
     return Weather(
-        chances, levels, int(rng.integers(num_zones)), slick_per_level, max_slick
+        chances,
+        levels,
+        int(rng.integers(num_zones)),
+        slick_per_level,
+        max_slick,
+        damp_slick,
     )
 
 
@@ -300,7 +312,7 @@ class FrictionCalendarTaskDistribution(ExerciseTaskDistribution):
         level = (
             int(np.argmax(chances))
             if likely
-            else int(self._dream_rng.choice(3, p=chances))
+            else int(self._dream_rng.choice(len(chances), p=chances))
         )
         return self._weather.slick(schedule, level)
 
@@ -438,6 +450,8 @@ def make_friction_calendar_domain(
     notice: str = "run",
     weather: bool = False,
     rain_slick: float = 0.3,
+    damp_slick: float = 0.0,
+    damp_chances: tuple[float, float, float] = (0.4, 0.2, 0.4),
     horizon: int = 15,
     strike_noise: bool = False,
     measurement_noise: bool = False,
@@ -452,7 +466,8 @@ def make_friction_calendar_domain(
     the current week to repeat until then; with "run", it knows the whole calendar.
     With weather, rain from a known forecast makes one zone rain_slick slicker per
     level of rain (see Weather), and the robot learns each day's rain only in the
-    morning (WeatherQuery).
+    morning (WeatherQuery). With damp_slick, the entrance is also mopped each
+    morning, adding damp_slick per level of mopping (see sample_weather()).
 
     Each zone's slick stays within max_slick (log friction) and moves by step a day
     (see sample_calendar()), on a grid if it is given. The robot starts knowing
@@ -491,6 +506,8 @@ def make_friction_calendar_domain(
             rain_slick,
             max_slick,
             np.random.default_rng([seed, 13]),
+            damp_slick,
+            (damp_chances[0], damp_chances[1], damp_chances[2]),
         )
         true_days = StiffnessCalendar(
             np.array(
@@ -537,8 +554,12 @@ def make_friction_calendar_domain(
     )
 
 
-class WeatherGatherer(InformationGatherer[NDArray[np.float64], WeatherQuery, None]):
-    """Looks outside each morning, which costs nothing and needs no budget."""
+class WeatherGatherer(InformationGatherer[NDArray[np.float64], Any, Any]):
+    """Looks outside each morning, which costs nothing and needs no budget, and
+    then asks the probe gatherer's queries within the budget, if there is one."""
+
+    def __init__(self, probe: InformationGatherer[Any, Any, Any] | None = None) -> None:
+        self._probe = probe
 
     def gather(
         self,
@@ -546,9 +567,11 @@ class WeatherGatherer(InformationGatherer[NDArray[np.float64], WeatherQuery, Non
         env: Any,
         budget: Budget,
         rng: np.random.Generator,
-    ) -> list[QueryResponse[WeatherQuery, None]]:
-        del belief, env, budget, rng  # unused because looking outside always works
-        return [QueryResponse(WeatherQuery(), None)]
+    ) -> list[QueryResponse[Any, Any]]:
+        data: list[QueryResponse[Any, Any]] = [QueryResponse(WeatherQuery(), None)]
+        if self._probe is not None:
+            data += self._probe.gather(belief, env, budget, rng)
+        return data
 
 
 class CalendarFrictionBeliefUpdater(FrictionBeliefUpdater):

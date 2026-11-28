@@ -186,8 +186,8 @@ def main() -> None:
             for sp in ("top", "right"):
                 ax.spines[sp].set_visible(False)
     h, l = axes[0, 0].get_legend_handles_labels()
-    fig.legend(h, l, loc="lower center", ncol=len(l), frameon=False, fontsize=9)
-    fig.tight_layout(rect=(0, 0.04, 1, 1))
+    fig.legend(h, l, loc="lower center", ncol=3, frameon=False, fontsize=9)
+    fig.tight_layout(rect=(0, 0.06, 1, 1))
     fig.savefig(args.out / "weather_per_day.png", dpi=150)
     plt.close(fig)
 
