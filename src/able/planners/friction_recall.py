@@ -210,6 +210,7 @@ class FrictionReplayPolicy(Policy[FrictionState, Push]):
             "num_sims": 1.0,
             "plan_pushes": float(len(self.pushes)),
             "slides": float(self._budget.spent),
+            "plan_steps": float(self._budget.plan_steps),
         }
 
 
@@ -220,6 +221,7 @@ class _SlideBudget:
     def __init__(self, limit: int | None, spent: int = 0) -> None:
         self.limit = limit
         self.spent = spent
+        self.plan_steps = math.nan
         self._start = 0
 
     @property
@@ -233,6 +235,28 @@ class _SlideBudget:
 
     def __exit__(self, *args: Any) -> None:
         self.spent += PuckWorld.num_slides - self._start
+
+
+def _nearest_steps(model: ConditionalModel, x: NDArray[np.float64]) -> float:
+    """Grid steps, summed over the other entries, from x to the nearest stored plan
+    of the same task, or NaN if there is none."""
+    if isinstance(model, ExactMatchCache):
+        k = model.num_exact_dims
+        key = model.get_key(x)
+        steps = [
+            sum(abs(a - b) for a, b in zip(other[k:], key[k:]))
+            for other in model.entries
+            if other[:k] == key[:k]
+        ]
+        return float(min(steps)) if steps else math.nan
+    if isinstance(model, PlanKernelModel) and model.x is not None:
+        k = model.num_exact_dims
+        same = np.all(np.isclose(model.x[:, :k], x[:k]), axis=1)
+        if not same.any():
+            return math.nan
+        scaled = (model.x[same, k:] - x[k:]) / np.asarray(model.bandwidths)
+        return float(np.abs(np.round(scaled)).sum(axis=1).min())
+    return math.nan
 
 
 class _PlanProposer:
@@ -358,6 +382,7 @@ class FrictionRepairPolicy(Policy[FrictionState, Push]):
             "repair_searches": float(self._searches),
             "finishing_shots": float(self._shots),
             "slides": float(self._budget.spent),
+            "plan_steps": float(self._budget.plan_steps),
         }
 
 
@@ -545,10 +570,12 @@ class FrictionRecallPlanner(
         """The stored plan for the nearest day, if it replays to the goal; with
         repair_sims, otherwise its pushes up to the first that strays, then a
         repair (see FrictionRepairPolicy)."""
-        proposals = params.model.sample(self._get_features(task, belief), 1, rng)
+        x = self._get_features(task, belief)
+        proposals = params.model.sample(x, 1, rng)
         pushes = decode_plan(proposals[0]) if len(proposals) else []
         frictions = np.asarray(belief.mean)
         budget = _SlideBudget(params.awake_budget)
+        budget.plan_steps = _nearest_steps(params.model, x)
         with budget:
             replays = bool(pushes) and self.replays(task, pushes, frictions, params)
         if replays:
