@@ -4,7 +4,7 @@ import json
 import math
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 import numpy as np
 from numpy.typing import NDArray
@@ -39,7 +39,10 @@ class RecallParams:
     planned. Robust training plans search each push under the whole training
     belief, rather than its mean frictions alone. With finish, a training plan
     takes a finishing shot (see finishing_shot()) whenever one stops the puck in
-    the goal, and searches otherwise."""
+    the goal, and searches otherwise. With repair_sims, a replay that would stray
+    more than repair_tol (m) from the plan's stops, hit a hole or end outside the
+    goal is finished by POMCPOW with repair_sims simulations a push, a share
+    repair_mix of its proposals aimed at the plan's remaining stops."""
 
     model: ConditionalModel = field(default_factory=ExactMatchCache)
     training: bool = False
@@ -49,6 +52,9 @@ class RecallParams:
     tube: float | None = None
     robust: bool = False
     finish: bool = False
+    repair_sims: int = 0
+    repair_tol: float = 0.1
+    repair_mix: float = 0.5
 
 
 @dataclass(frozen=True)
@@ -190,6 +196,109 @@ class FrictionReplayPolicy(Policy[FrictionState, Push]):
         return {"num_sims": 1.0, "plan_pushes": float(len(self.pushes))}
 
 
+class _PlanProposer:
+    """POMCPOW proposals that, with probability mix, aim at one of a plan's stops
+    with that push's speed, jittered, and otherwise come from the POMDP's sampler."""
+
+    def __init__(
+        self, pomdp: PuckPushingModel, pushes: list[StoredPush], mix: float
+    ) -> None:
+        self._pomdp = pomdp
+        self._pushes = pushes
+        self._mix = mix
+
+    def __call__(
+        self,
+        state: Any,
+        states: Any,
+        tried: Any,
+        rng: np.random.Generator,
+    ) -> Push | None:
+        del states  # unused because proposals depend on the sampled state
+        phys = self._pomdp.world.physics
+        if self._pushes and rng.random() < self._mix:
+            puck = state.puck_array
+            for _ in range(4):
+                stored = self._pushes[int(rng.integers(len(self._pushes)))]
+                angle = math.atan2(stored.stop[1] - puck[1], stored.stop[0] - puck[0])
+                angle = math.remainder(angle + rng.normal(0.0, 0.05), math.tau)
+                stance = self._pomdp._sample_stance(puck, angle, rng)
+                if stance is None:
+                    continue
+                speed = stored.speed * math.exp(rng.normal(0.0, 0.15))
+                speed = min(max(speed, phys.min_speed), phys.max_speed)
+                limit = phys.max_stance
+                push = Push(
+                    round(angle, 4),
+                    round(speed, 4),
+                    min(max(round(stance, 4), -limit), limit),
+                )
+                if push not in tried:
+                    return push
+        return self._pomdp.propose(state, tried, rng)
+
+
+class FrictionRepairPolicy(Policy[FrictionState, Push]):
+    """Replays the first keep pushes of a stored plan, each aimed as in aim(), then
+    searches each later push with POMCPOW under the believed frictions."""
+
+    def __init__(
+        self,
+        planner: "FrictionRecallPlanner",
+        pushes: list[StoredPush],
+        keep: int,
+        frictions: NDArray[np.float64],
+        goal: tuple[float, float],
+        params: RecallParams,
+        rng: np.random.Generator,
+    ) -> None:
+        self.pushes = pushes
+        self._keep = keep
+        self._planner = planner
+        self._frictions = frictions
+        self._goal = goal
+        self._params = params
+        self._rng = rng
+        self._belief = ParticleBelief(frictions[None], frictions * 0.5, frictions * 2.0)
+        self._proposer = _PlanProposer(
+            planner.pomdp, pushes[keep:] or pushes[-1:], params.repair_mix
+        )
+        self._searches = 0
+
+    def get_action(self, state: FrictionState) -> Push:
+        horizon = self._planner.pomdp.max_pushes
+        if state.ended or state.pushes >= horizon:
+            return NO_PUSH
+        if state.pushes < self._keep:
+            push = self._planner.aim(
+                state.puck_array,
+                self.pushes[state.pushes],
+                self._frictions,
+                self._goal,
+                self._params.max_turn,
+            )
+            return NO_PUSH if push is None else push
+        config = POMCPOWConfig(
+            num_sims=self._params.repair_sims, max_depth=horizon - state.pushes
+        )
+        self._searches += 1
+        try:
+            push, _ = self._planner.searcher.search(
+                state, self._belief, config, self._rng, proposer=self._proposer
+            )
+        except PlanningFailure:
+            return NO_PUSH
+        return NO_PUSH if push is None else push
+
+    def get_planning_stats(self) -> dict[str, float]:
+        return {
+            "num_sims": 1.0 + self._searches * self._params.repair_sims,
+            "plan_pushes": float(len(self.pushes)),
+            "replayed_pushes": float(self._keep),
+            "repair_searches": float(self._searches),
+        }
+
+
 class FrictionRecallPlanner(
     TrainablePlanner[
         FrictionState, Push, FrictionTask, NDArray[np.float64], RecallParams
@@ -236,6 +345,11 @@ class FrictionRecallPlanner(
         self._searcher = FrictionPOMCPOWPlanner(
             model, FrictionBeliefUpdater(model.world)
         )
+
+    @property
+    def searcher(self) -> FrictionPOMCPOWPlanner:
+        """The POMCPOW planner that training plans and repairs search with."""
+        return self._searcher
 
     def get_default_params(self) -> RecallParams:
         return self._default_params
@@ -365,20 +479,54 @@ class FrictionRecallPlanner(
         belief: ParticleBelief,
         params: RecallParams,
         rng: np.random.Generator,
-    ) -> FrictionReplayPolicy:
-        """The stored plan for the nearest day, if it replays to the goal."""
+    ) -> Policy[FrictionState, Push]:
+        """The stored plan for the nearest day, if it replays to the goal; with
+        repair_sims, otherwise its pushes up to the first that strays, then a
+        repair (see FrictionRepairPolicy)."""
         proposals = params.model.sample(self._get_features(task, belief), 1, rng)
-        if len(proposals) == 0:
-            raise PlanningFailure("No stored plan for the exercise", {"num_sims": 1.0})
-        pushes = decode_plan(proposals[0])
+        pushes = decode_plan(proposals[0]) if len(proposals) else []
         frictions = np.asarray(belief.mean)
-        if not self.replays(task, pushes, frictions, params):
+        if pushes and self.replays(task, pushes, frictions, params):
+            return FrictionReplayPolicy(
+                self, pushes, frictions, task.goal, params.max_turn, params.tube
+            )
+        if params.repair_sims <= 0:
+            if not pushes:
+                raise PlanningFailure(
+                    "No stored plan for the exercise", {"num_sims": 1.0}
+                )
             raise PlanningFailure(
                 "The stored plan does not reach the goal", {"num_sims": 1.0}
             )
-        return FrictionReplayPolicy(
-            self, pushes, frictions, task.goal, params.max_turn, params.tube
+        keep = self._replayable(task, pushes, frictions, params)
+        return FrictionRepairPolicy(
+            self, pushes, keep, frictions, task.goal, params, rng
         )
+
+    def _replayable(
+        self,
+        task: FrictionTask,
+        pushes: list[StoredPush],
+        frictions: NDArray[np.float64],
+        params: RecallParams,
+    ) -> int:
+        """How many of the plan's pushes, each aimed, stop within repair_tol of
+        where they stopped when planned, without a hole, before the first that
+        does not."""
+        puck = task.initial_state.puck_array
+        for k, stored in enumerate(pushes):
+            push = self.aim(puck, stored, frictions, task.goal, params.max_turn)
+            outcome = (
+                None
+                if push is None
+                else self.predict_stop(puck, push, frictions, task.goal)
+            )
+            if outcome is None or outcome[1] == HOLE:
+                return k
+            if np.linalg.norm(outcome[0] - np.array(stored.stop)) > params.repair_tol:
+                return k
+            puck = outcome[0]
+        return len(pushes)
 
     def replays(
         self,
