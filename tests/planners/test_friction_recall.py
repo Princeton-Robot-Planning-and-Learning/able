@@ -16,6 +16,7 @@ from able.approaches import (
     make_friction_calendar_scratch_robot,
 )
 from able.envs.friction.calendar import make_friction_calendar_domain
+from able.envs.friction.model import NO_PUSH
 from able.planners.friction_recall import (
     FrictionRepairPolicy,
     StoredPush,
@@ -183,3 +184,23 @@ def test_plan_kernel_averages_plans_of_the_same_route():
     assert plan[1].stance == 0.0
     nothing = model.sample(np.array([2, 0.1, 0, 0]), 1, np.random.default_rng(0))
     assert len(nothing) == 0
+
+
+def test_repair_stops_at_its_search_limit(domain):
+    """A repair limited to one search plans one push and then gives up."""
+    planner, tasks = _make_friction_calendar_planner(
+        domain, 0.1, 200, 0, None, repair_sims=10, repair_max_searches=1
+    )
+    task, rng = tasks.get_tasks()[0], np.random.default_rng(0)
+    policy = planner.plan(
+        task,
+        domain.initial_belief,
+        planner.get_default_params(),
+        Budget(max_iterations=1),
+        rng,
+    )
+    model, state = domain.env_model, task.initial_state
+    truth = domain.real_env.hidden_params
+    state = model.sample_next_state(state, policy.get_action(state), truth, rng)
+    assert policy.get_action(state).angle == NO_PUSH.angle
+    assert policy.get_planning_stats()["repair_searches"] == 1
