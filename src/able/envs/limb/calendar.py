@@ -33,7 +33,7 @@ from able.envs.calendar import (
 )
 from able.envs.limb.human import LimbVariant, get_variant
 from able.envs.limb.model import LimbModel, LimbState, LimbTask
-from able.envs.limb.query import LimbQuery, QueryOutcome
+from able.envs.limb.query import LimbQuery, QueryModel, QueryOutcome
 from able.envs.limb.sim import CoupledState, GraspFrame
 from able.envs.simulated import SimulatedEnvironment
 
@@ -328,6 +328,7 @@ def make_limb_calendar_domain(
     drift_step: float = 0.0,
     drift_prob: float = 0.0,
     prior: str = "survey",
+    query_noise: float = 0.05,
 ) -> LimbCalendarDomain:
     """Person number seed (see PEOPLE_PATH) with a random calendar of the kind.
 
@@ -350,12 +351,19 @@ def make_limb_calendar_domain(
     of motion to within survey_stddev, or a "population" prior: every person's
     loosest range, averaged over the people in people_path, with their spread as its
     standard deviation, moved by the calendar's first day like the person's own.
+
+    In a query, the person stops short of their limit by a distance whose standard
+    deviation is query_noise (rad).
     """
     assert prior in ("survey", "population"), "prior is survey or population"
     person = load_person(seed, people_path)
     rng = np.random.default_rng([seed, 7] + ([calendar_seed] if calendar_seed else []))
     variant = get_variant(person.variant)
-    model = LimbModel(variant, horizon=horizon)
+    model = LimbModel(
+        variant,
+        horizon=horizon,
+        query_model=QueryModel(short_fall_stddev=query_noise),
+    )
     num_motions = len(variant.active_motions)
     days = sample_calendar(
         calendar, num_days + max_offset, step, max_stiffness, rng, num_motions, grid
