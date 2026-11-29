@@ -15,10 +15,14 @@ env:
     notice: run
     # Weeks between drifts on the drifting week.
     drift_every: 1
+    # Zones that drift each time on the drifting week.
+    drift_zones: 1
     # Rain from a known forecast, learned each morning, making one zone rain_slick
     # slicker per level of rain.
     weather: false
     rain_slick: 0.3
+    # Zones that rain reaches.
+    rain_zones: 1
     # How far each zone's slick (log friction) moves per day.
     step: 0.2
     max_slick: 1.0
