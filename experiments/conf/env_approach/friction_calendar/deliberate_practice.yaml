@@ -6,6 +6,7 @@ horizon: ${lookahead}
 tier_values: ${tier_values}
 # Whether a day counts per task, with tier_values as each task's chances.
 task_credit: ${task_credit}
+day_bonus: ${day_bonus}
 first_radius: 0
 # Deliberate Practice's day types are bins of this many steps of key resolution.
 day_type_steps: 1

@@ -6,6 +6,7 @@ horizon: ${lookahead}
 tier_values: ${tier_values}
 # Whether a day counts per task, with tier_values as each task's chances.
 task_credit: ${task_credit}
+day_bonus: ${day_bonus}
 first_radius: 0
 dreams_per_unit: 16
 key_resolution: 0.1
