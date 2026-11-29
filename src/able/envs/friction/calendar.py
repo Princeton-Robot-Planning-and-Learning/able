@@ -368,6 +368,7 @@ def sample_cleaning_week(
     num_zones: int = 3,
     grid: float = 0.1,
     drift_zones: int = 0,
+    drift_every: int = 1,
 ) -> StiffnessCalendar:
     """A floor-care week, drawn once: the 7 days' slick per zone, repeated.
 
@@ -377,7 +378,8 @@ def sample_cleaning_week(
     night. On Sunday one zone is waxed for a weekend event, and the wax is stripped
     before Monday. The first week is drawn until its 7 days all differ. With
     drift_zones, each later week moves that many random zones' polish levels one
-    grid step up or down, turning back at the ends of the levels. Every value is a
+    grid step up or down, turning back at the ends of the levels, every drift_every
+    weeks (the weeks between repeat the last one). Every value is a
     multiple of grid within [0, max_slick].
     """
     top = round(max_slick / grid)
@@ -395,7 +397,8 @@ def sample_cleaning_week(
     weeks = [week]
     while 7 * len(weeks) < num_days:
         polish_levels = polish_levels.copy()
-        for z in rng.permutation(num_zones)[:drift_zones]:
+        drifts = drift_zones if len(weeks) % drift_every == 0 else 0
+        for z in rng.permutation(num_zones)[:drifts]:
             move = int(rng.choice([-1, 1]))
             if not levels[0] <= polish_levels[z] + move <= levels[-1]:
                 move = -move
@@ -443,11 +446,13 @@ def make_friction_calendar_domain(
     measurement_noise: bool = False,
     routines: str = ROUTINES_PATH.name,
     calendar_seed: int | None = None,
+    drift_every: int = 1,
 ) -> FrictionDomain:
     """Routine number seed from the routines file next to this module (see
     ROUTINES_PATH) on threeroutes with 8 floors, and a random calendar of the kind:
     one of sample_calendar()'s, or a cleaning week that repeats (CLEANING_WEEK) or
-    drifts by one zone a week (DRIFTING_WEEK, see sample_cleaning_week()). With
+    drifts by one zone every drift_every weeks (DRIFTING_WEEK, see
+    sample_cleaning_week()). With
     notice "week", the robot learns each week's calendar on its Monday and expects
     the current week to repeat until then; with "run", it knows the whole calendar.
     With weather, rain from a known forecast makes one zone rain_slick slicker per
@@ -477,7 +482,7 @@ def make_friction_calendar_domain(
         assert grid is not None, "A cleaning week needs a grid"
         drift_zones = 1 if calendar == DRIFTING_WEEK else 0
         days = sample_cleaning_week(
-            num_days, step, max_slick, rng, num_zones, grid, drift_zones
+            num_days, step, max_slick, rng, num_zones, grid, drift_zones, drift_every
         )
     else:
         days = sample_calendar(

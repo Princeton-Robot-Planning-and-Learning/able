@@ -13,6 +13,8 @@ env:
     # When the robot learns each week's drift: run (from the start) or week (on
     # that week's Monday).
     notice: run
+    # Weeks between drifts on the drifting week.
+    drift_every: 1
     # Rain from a known forecast, learned each morning, making one zone rain_slick
     # slicker per level of rain.
     weather: false
@@ -58,6 +60,8 @@ tier_values: [1.0, 0.61, 0.37]
 # tier_values are then each task's chances (moving goals: [0.995, 0.8, 0.51,
 # 0.29, 0.17]).
 task_credit: false
+# With task_credit, the bonus for a whole day, times its tier value.
+day_bonus: 0.0
 # nearest (replay the nearest day's stored plan) or kernel (a plan averaged from the
 # stored plans for similar days).
 plan_model: nearest

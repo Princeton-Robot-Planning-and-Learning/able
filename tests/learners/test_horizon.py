@@ -245,3 +245,17 @@ def test_task_credit_takes_each_tasks_best_tier():
     # One exact unit and one neighbor unit: one task at 1.0 and one at 0.5.
     assert np.allclose(problem.objectives(np.array([[1.0, 1.0]])), [0.75])
     assert np.allclose(problem.objectives(np.array([[0.0, 2.0]])), [1.0])
+
+
+def test_day_bonus_finishes_a_day():
+    """With a day bonus, the unit that finishes a half-trained day beats one that
+    starts a slightly more needed day; without it, the needier day wins."""
+    weights = np.array([[1.0, 1.2]])
+    problem = _make_problem(np.eye(2), weights, run_length=2, prior=np.array([1.0, 0.0]))
+    problem.task_credit = True
+    assert allocate_nights(problem, 1).tolist() == [0, 1]
+    assert allocate_one_unit_at_a_time(problem, 1).tolist() == [0, 1]
+    problem.day_bonus = 1.0
+    assert allocate_nights(problem, 1).tolist() == [1, 0]
+    assert allocate_one_unit_at_a_time(problem, 1).tolist() == [1, 0]
+    assert np.allclose(problem.objectives(np.array([[1.0, 0.0]])), [2.0])
