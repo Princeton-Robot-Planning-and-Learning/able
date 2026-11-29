@@ -42,7 +42,8 @@ class RecallParams:
     the goal, and searches otherwise. With repair_sims, a replay that would stray
     more than repair_tol (m) from the plan's stops, hit a hole or end outside the
     goal is finished by POMCPOW with repair_sims simulations a push, a share
-    repair_mix of its proposals aimed at the plan's remaining stops."""
+    repair_mix of its proposals aimed at the plan's remaining stops, searching at
+    most repair_max_searches pushes, if it is given, before giving up."""
 
     model: ConditionalModel = field(default_factory=ExactMatchCache)
     training: bool = False
@@ -55,6 +56,7 @@ class RecallParams:
     repair_sims: int = 0
     repair_tol: float = 0.1
     repair_mix: float = 0.5
+    repair_max_searches: int | None = None
 
 
 @dataclass(frozen=True)
@@ -278,6 +280,9 @@ class FrictionRepairPolicy(Policy[FrictionState, Push]):
                 self._params.max_turn,
             )
             return NO_PUSH if push is None else push
+        cap = self._params.repair_max_searches
+        if cap is not None and self._searches >= cap:
+            return NO_PUSH
         config = POMCPOWConfig(
             num_sims=self._params.repair_sims, max_depth=horizon - state.pushes
         )

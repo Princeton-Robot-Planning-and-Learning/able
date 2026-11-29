@@ -96,16 +96,44 @@ def probe(job):
             belief = belief_at(day)
             truth = get_frictions(base, zones, day * args.grid)
             task = tasks.get_task(exercise, day * args.grid)
-            runs = [("replay", 0, dataclasses.replace(default, model=cache))]
+            runs = [("replay", 0, 0, dataclasses.replace(default, model=cache))]
             for b in args.budgets:
-                runs.append(
-                    ("repair", b, dataclasses.replace(default, model=cache, repair_sims=b))
-                )
-                runs.append(("scratch", b, dataclasses.replace(default, repair_sims=b)))
-            for kind, budget, params in runs:
+                for cap in args.caps:
+                    limit = None if cap == 0 else cap
+                    runs.append(
+                        (
+                            "repair",
+                            b,
+                            cap,
+                            dataclasses.replace(
+                                default,
+                                model=cache,
+                                repair_sims=b,
+                                repair_max_searches=limit,
+                            ),
+                        )
+                    )
+                    runs.append(
+                        (
+                            "scratch",
+                            b,
+                            cap,
+                            dataclasses.replace(
+                                default, repair_sims=b, repair_max_searches=limit
+                            ),
+                        )
+                    )
+            for kind, budget, cap, params in runs:
                 ok, sims, replayed, searches, seconds = _run(
-                    planner, model, task, belief, params, truth,
-                    np.random.default_rng([routine, plan_day_index, exercise, steps, budget]),
+                    planner,
+                    model,
+                    task,
+                    belief,
+                    params,
+                    truth,
+                    np.random.default_rng(
+                        [routine, plan_day_index, exercise, steps, budget, cap]
+                    ),
                 )
                 rows.append(
                     dict(
@@ -115,6 +143,7 @@ def probe(job):
                         steps=steps,
                         kind=kind,
                         budget=budget,
+                        cap=cap,
                         success=ok,
                         sims=sims,
                         replayed=replayed,
@@ -133,12 +162,16 @@ def main() -> None:
     parser.add_argument("--plan-days", type=int, default=4)
     parser.add_argument("--max-steps", type=int, default=3)
     parser.add_argument("--budgets", type=int, nargs="+", default=[20, 50, 200])
+    # Most POMCPOW searches per task; 0 for no limit.
+    parser.add_argument("--caps", type=int, nargs="+", default=[0])
     parser.add_argument("--grid", type=float, default=0.1)
     parser.add_argument("--goal-radius", type=float, default=0.1)
     parser.add_argument("--goal-shift", type=float, default=0.5)
     parser.add_argument("--night-sims", type=int, default=500)
     parser.add_argument("--plan-dir", type=str, default=None)
-    parser.add_argument("--routines-file", default="friction_calendar_moving_routines.json")
+    parser.add_argument(
+        "--routines-file", default="friction_calendar_moving_routines.json"
+    )
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
