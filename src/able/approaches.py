@@ -1461,6 +1461,23 @@ def _make_limb_calendar_planner(
     return planner, tasks
 
 
+def _make_limb_calendar_gathering(
+    domain: LimbCalendarDomain,
+) -> tuple[RangeOfMotionBeliefUpdater, PushToLimitGatherer]:
+    """A belief updater that learns from the person's pushes, and a gatherer that
+    asks them to push the least certain motion to its limit. With no information
+    gathering budget, the robot asks nothing."""
+    env_model = domain.env_model
+    assert isinstance(env_model, LimbModel)
+    updater = RangeOfMotionBeliefUpdater(
+        env_model.variant,
+        env_model.query_model,
+        env_model.settings.person,
+        env_model.torque_noise,
+    )
+    return updater, PushToLimitGatherer(env_model.variant, updater)
+
+
 def make_limb_calendar_scratch_robot(
     domain: LimbCalendarDomain,
     key_resolution: float = 0.03,
@@ -1474,8 +1491,7 @@ def make_limb_calendar_scratch_robot(
     return _make_exercise_robot(
         domain,
         planner,
-        RangeOfMotionBeliefUpdater(planner.variant),
-        NullInformationGatherer(),
+        *_make_limb_calendar_gathering(domain),
         None,
         None,
         1,
@@ -1497,8 +1513,7 @@ def _make_limb_calendar_learning_robot(
     return _make_exercise_robot(
         domain,
         planner,
-        RangeOfMotionBeliefUpdater(planner.variant),
-        NullInformationGatherer(),
+        *_make_limb_calendar_gathering(domain),
         lambda dreamer, _: make_source(dreamer, tasks),
         CurrentBeliefSource(),
         1,
