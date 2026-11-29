@@ -270,3 +270,53 @@ def test_greedy_counts_transfer_between_days():
     )
     schedule = source.choose_all(dreams, 4, _make_belief(0.0))
     assert {float(b.intervals[0, 0]) for b in schedule} == {1.0}
+
+
+def test_task_credit_counts_part_of_a_day():
+    """With task credit, half of a day's tasks are worth half of it, so units go to
+    a day they cannot finish rather than to a smaller one they can."""
+    weights = np.zeros((2, 2))
+    weights[0, 0] = 1.0
+    weights[1, 1] = 0.5
+    whole = _make_problem(np.eye(2), weights, run_length=4)
+    assert allocate_nights(whole, 2).tolist() == [0, 2]
+    credit = _make_problem(np.eye(2), weights, run_length=4)
+    credit.task_credit = True
+    assert allocate_nights(credit, 2).tolist() == [2, 0]
+    assert np.allclose(credit.objectives(np.array([[2.0, 0.0]])), [0.5])
+
+
+def test_task_credit_takes_each_tasks_best_tier():
+    """A task reached exactly is worth the first tier and one reached by a neighbor
+    the second, and the day is worth the mean over its tasks."""
+    places = np.array([[0.0], [1.0]])
+    near, exact = _step_transfer(1)(places, places), np.eye(2)
+    problem = NightsProblem(
+        weights=np.array([[0.0, 1.0]]),
+        kernels=[exact, near],
+        priors=[np.zeros(2), np.zeros(2)],
+        values=[1.0, 0.5],
+        run_length=2,
+        task_credit=True,
+    )
+    # One unit at belief 0 serves one of belief 1's tasks by the neighbor tier.
+    assert np.allclose(problem.objectives(np.array([[1.0, 0.0]])), [0.25])
+    # One exact unit and one neighbor unit: one task at 1.0 and one at 0.5.
+    assert np.allclose(problem.objectives(np.array([[1.0, 1.0]])), [0.75])
+    assert np.allclose(problem.objectives(np.array([[0.0, 2.0]])), [1.0])
+
+
+def test_day_bonus_finishes_a_day():
+    """With a day bonus, the unit that finishes a half-trained day beats one that
+    starts a slightly more needed day; without it, the needier day wins."""
+    weights = np.array([[1.0, 1.2]])
+    problem = _make_problem(
+        np.eye(2), weights, run_length=2, prior=np.array([1.0, 0.0])
+    )
+    problem.task_credit = True
+    assert allocate_nights(problem, 1).tolist() == [0, 1]
+    assert allocate_one_unit_at_a_time(problem, 1).tolist() == [0, 1]
+    problem.day_bonus = 1.0
+    assert allocate_nights(problem, 1).tolist() == [1, 0]
+    assert allocate_one_unit_at_a_time(problem, 1).tolist() == [1, 0]
+    assert np.allclose(problem.objectives(np.array([[1.0, 0.0]])), [2.0])
