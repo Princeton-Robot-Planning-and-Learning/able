@@ -24,6 +24,15 @@ env:
     # Start the calendar a random 0 to max_offset days into it, so people's regimes
     # start on different days (0 starts every person on day 0).
     max_offset: 0
+    # Each day, each motion's stiffness also moves off the calendar by drift_step
+    # (rad) with probability drift_prob, without the robot being told, and stays
+    # there. The robot's belief widens to allow for it (0 keeps the calendar exact).
+    drift_step: 0.0
+    drift_prob: 0.0
+    # The robot's first belief: "survey" (centred on the person's true range of
+    # motion, within survey_stddev) or "population" (the average person's range, with
+    # the spread across people as its standard deviation).
+    prior: survey
   renderer: null
 budgets:
   sleep:
