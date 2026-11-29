@@ -53,3 +53,8 @@ num_cycles: 21
 # Days that every approach except current belief looks ahead, starting with the day
 # right after the sleep.
 lookahead: 4
+# Whether the allocation rules count a day per exercise instead of all-or-nothing;
+# tier_values are then each exercise's chances.
+task_credit: false
+# With task_credit, the bonus for a whole day, times its tier value.
+day_bonus: 0.0
