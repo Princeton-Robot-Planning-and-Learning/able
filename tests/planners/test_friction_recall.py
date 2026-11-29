@@ -17,6 +17,7 @@ from able.approaches import (
 )
 from able.envs.friction.calendar import make_friction_calendar_domain
 from able.envs.friction.model import NO_PUSH
+from able.envs.friction.pomdp import HOLE
 from able.planners.friction_recall import (
     FrictionRepairPolicy,
     StoredPush,
@@ -227,3 +228,36 @@ def test_awake_budget_stops_planning(domain):
     assert stats["slides"] >= 3660
     if not state.ended:
         assert policy.get_action(state).angle == NO_PUSH.angle
+
+
+def test_aim_keeps_a_push_that_already_stops_where_planned(domain):
+    """A stored push whose stop the frictions reproduce is aimed unchanged, at the
+    cost of one slide per stance tried."""
+    from able.envs.friction.world import (  # pylint: disable=import-outside-toplevel
+        PuckWorld,
+    )
+
+    planner, tasks = _make_friction_calendar_planner(domain, 0.1, 200, 0, None)
+    task = tasks.get_tasks()[0]
+    frictions = np.asarray(domain.initial_belief.mean)
+    puck = task.initial_state.puck_array
+    for angle in np.linspace(-np.pi, np.pi, 24, endpoint=False):
+        push = planner.aim(
+            puck,
+            StoredPush(float(angle), 0.6, None, (0.0, 0.0)),
+            frictions,
+            task.goal,
+            0.0,
+        )
+        if push is None:
+            continue
+        outcome = planner.predict_stop(puck, push, frictions, task.goal)
+        if outcome is None or outcome[1] == HOLE:
+            continue
+        stored = StoredPush(push.angle, push.speed, push.stance, tuple(outcome[0]))
+        before = PuckWorld.num_slides
+        aimed = planner.aim(puck, stored, frictions, task.goal, np.radians(20.0))
+        assert aimed == push
+        assert PuckWorld.num_slides - before <= len(planner.pomdp.stances) + 1
+        return
+    pytest.fail("No feasible push to test")

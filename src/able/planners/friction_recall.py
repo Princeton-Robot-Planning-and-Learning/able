@@ -538,6 +538,11 @@ class FrictionRecallPlanner(
             # Stops within a centimeter are equally good, and smaller turns better.
             return (round(cost, 2) if math.isfinite(cost) else math.inf, abs(turn))
 
+        # The stored push itself, if it already stops where planned, is the best any
+        # turn can do, so the search is skipped.
+        cost, push = score(0.0)
+        if push is not None and rank(cost, 0.0) == (0.0, 0.0):
+            return push
         best: tuple[tuple[float, float], Push | None, float] = (
             (math.inf, math.inf),
             None,
