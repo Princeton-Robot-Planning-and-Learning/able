@@ -120,77 +120,34 @@ def test_robots_sleep(domain, make_robot, kwargs, tmp_path):
         assert len(robot.learner.dataset) <= 1
 
 
-def test_speed_change_aims_nearer_on_a_slicker_day(domain, tmp_path):
-    """Under frictions three steps slicker than planned, pushes from where the plan
-    left the puck stop as near where they stopped when planned if they may change
-    their speed as if they may only turn, and some stop much nearer."""
-    planner, tasks = _make_friction_calendar_planner(domain, 0.1, 500, 0, str(tmp_path))
-    task, belief = tasks.get_tasks()[0], domain.initial_belief
-    training = planner.get_training_params(planner.get_default_params())
-    policy = planner.plan(task, belief, training, Budget(), np.random.default_rng(0))
-    slick = np.asarray(belief.mean) * np.exp(-0.3)
-
-    def miss(puck, stored, max_speed_change):
-        push = planner.aim(
-            puck, stored, slick, task.goal, np.radians(20.0), max_speed_change
-        )
-        stop, _ = planner.predict_stop(puck, push, slick, task.goal)
-        return float(np.linalg.norm(stop - np.array(stored.stop)))
-
-    starts = [task.initial_state.puck_array] + [
-        np.array(p.stop) for p in policy.pushes[:-1]
-    ]
-    gains = [
-        miss(puck, stored, 0.0) - miss(puck, stored, 0.2)
-        for puck, stored in zip(starts, policy.pushes)
-    ]
-    assert min(gains) > -0.01
-    assert max(gains) > 0.02
-
-
-def test_last_push_aims_at_a_moved_goal(tmp_path):
-    """With goals that move with the slick, a plan replayed on a day two steps
-    slicker in one zone stops its last push nearer today's goal if that push aims
-    at the goal than if it aims where it stopped when planned."""
-    domain = make_friction_calendar_domain(
-        1,
-        goal_radius=0.1,
-        goal_shift=0.5,
-        routines="friction_calendar_moving_routines.json",
+def test_plan_kernel_averages_plans_of_the_same_route():
+    """The kernel model averages a task's plans with the template's route, by their
+    weights, and leaves out other routes and other tasks."""
+    # pylint: disable-next=import-outside-toplevel
+    from able.models.base import Dataset
+    from able.planners.friction_recall import (  # pylint: disable=import-outside-toplevel
+        PlanKernelModel,
     )
-    planner, tasks = _make_friction_calendar_planner(domain, 0.1, 500, 0, str(tmp_path))
-    belief = domain.initial_belief
-    training = planner.get_training_params(planner.get_default_params())
-    slick = np.zeros(3)
-    slick[0] = 0.2
-    rng = np.random.default_rng(0)
-    misses = {False: [], True: []}
-    for exercise in range(tasks.num_exercises):
-        task = tasks.get_task(exercise, np.zeros(3))
-        try:
-            policy = planner.plan(task, belief, training, Budget(), rng)
-        except PlanningFailure:
-            continue
-        moved = tasks.get_task(exercise, slick)
-        frictions = np.asarray(belief.mean)
-        last = policy.pushes[-1]
-        start = (
-            np.array(policy.pushes[-2].stop)
-            if len(policy.pushes) > 1
-            else moved.initial_state.puck_array
-        )
-        for to_goal in (False, True):
-            push = planner.aim(
-                start,
-                last,
-                frictions,
-                moved.goal,
-                np.radians(20.0),
-                0.2,
-                moved.goal if to_goal else None,
-            )
-            stop, _ = planner.predict_stop(start, push, frictions, moved.goal)
-            misses[to_goal].append(float(np.linalg.norm(stop - np.array(moved.goal))))
-    domain.env_model.close()
-    assert misses[True]
-    assert np.mean(misses[True]) < np.mean(misses[False]) - 0.03
+
+    near = [
+        StoredPush(0.1, 1.0, None, (1.0, 1.0)),
+        StoredPush(0.2, 0.5, 0.0, (2.0, 1.0)),
+    ]
+    far = [
+        StoredPush(0.3, 1.2, None, (1.1, 1.0)),
+        StoredPush(0.4, 0.7, 0.0, (2.2, 1.0)),
+    ]
+    other_route = [StoredPush(2.0, 1.0, None, (0.0, 3.0))]
+    rows = np.stack([encode_plan(p) for p in (near, far, other_route, near)])
+    x = np.array([[0, 0.0, 0, 0], [0, 0.2, 0, 0], [0, 0.5, 0, 0], [1, 0.1, 0, 0]])
+    model = PlanKernelModel(bandwidths=(0.1, 0.1, 0.1)).fit(
+        Dataset(x=x, y=rows, costs=np.zeros(4), groups=np.arange(4))
+    )
+    plan = decode_plan(
+        model.sample(np.array([0, 0.1, 0, 0]), 1, np.random.default_rng(0))[0]
+    )
+    assert len(plan) == 2
+    assert np.isclose(plan[1].stop[0], 2.1) and np.isclose(plan[0].angle, 0.2)
+    assert plan[1].stance == 0.0
+    nothing = model.sample(np.array([2, 0.1, 0, 0]), 1, np.random.default_rng(0))
+    assert len(nothing) == 0

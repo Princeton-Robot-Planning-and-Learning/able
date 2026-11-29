@@ -54,11 +54,14 @@ tube: null
 # resolution of the day's slick, for r = 0, 1, 2, measured on two other routines
 # (experiments/friction_calendar/probe_replay.py); with tube 0.1: [0.97, 0.48, 0.18].
 tier_values: [1.0, 0.61, 0.37]
+# Whether the allocation rules count a day per task instead of all-or-nothing;
+# tier_values are then each task's chances (moving goals: [0.995, 0.8, 0.51,
+# 0.29, 0.17]).
+task_credit: false
+# nearest (replay the nearest day's stored plan) or kernel (a plan averaged from the
+# stored plans for similar days).
+plan_model: nearest
 # Whether training plans take a finishing shot when one stops the puck in the goal.
 finish: false
-# Replays may scale a push's speed by up to exp(max_speed_change), and with
-# last_to_goal aim the last push at today's goal (see RecallParams).
-max_speed_change: 0.0
-last_to_goal: false
 # Where training plans are stored and shared between runs, or null.
 plan_dir: ${oc.env:FRICTION_CALENDAR_PLANS,null}

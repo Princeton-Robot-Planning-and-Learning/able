@@ -132,6 +132,10 @@ class HorizonModel:
     independent_transfer is the transfer under deliberate_practice, which treats
     what each unit trains as a separate skill: by default, beliefs with equal
     features.
+
+    With task_credit, a belief instead counts per task: its run_length tasks each
+    take one unit, a task reached under a tier is worth that tier's value, and the
+    belief is worth the mean over its tasks.
     """
 
     get_features: Callable[[Belief[Any]], NDArray[np.float64]]
@@ -140,6 +144,7 @@ class HorizonModel:
     # A belief between two, where training can serve both, if the model has one.
     between: Callable[[Belief[Any], Belief[Any]], Belief[Any]] | None = None
     independent_transfer: Transfer = get_equal_features_transfer
+    task_credit: bool = False
 
     def __post_init__(self) -> None:
         assert self.run_length > 0, "Need at least one unit to serve a day"
@@ -153,7 +158,10 @@ class NightsProblem:
     weights[d, i] is the need of belief i on day d. kernels[m][i, j] is how much a
     unit at candidate j counts at belief i under tier m, and priors[m][i] is what
     earlier sleeps' training already counts there. A unit in night n helps days
-    d >= n.
+    d >= n. With task_credit, a belief's units each serve one of its run_length
+    tasks, a task is worth the best tier that reaches it, and the belief is worth
+    the mean over its tasks; tiers must be nested, each reaching what the ones
+    before it reach.
     """
 
     weights: NDArray[np.float64]
@@ -161,6 +169,7 @@ class NightsProblem:
     priors: list[NDArray[np.float64]]
     values: list[float]
     run_length: int
+    task_credit: bool = False
 
     def reach(self) -> NDArray[np.float64]:
         """The need each candidate's units count toward, over every day and tier."""
@@ -174,6 +183,16 @@ class NightsProblem:
         """The expected number of days served by each row of units at the
         candidates, if no later night adds any."""
         served = np.zeros((len(units), self.weights.shape[1]))
+        if self.task_credit:
+            covered = np.zeros_like(served)
+            for value, kernel, prior in zip(self.values, self.kernels, self.priors):
+                tasks = np.minimum(
+                    np.floor(prior + units @ kernel.T + _TOLERANCE), self.run_length
+                )
+                tasks = np.maximum(tasks, covered)
+                served += value * (tasks - covered) / self.run_length
+                covered = tasks
+            return served @ self.weights.sum(axis=0)
         for value, kernel, prior in zip(self.values, self.kernels, self.priors):
             effective = prior + units @ kernel.T
             enough = effective >= self.run_length - _TOLERANCE
@@ -204,7 +223,9 @@ def allocate_nights(problem: NightsProblem, num_units: int) -> NDArray[np.int64]
 
     Solved as a mixed integer program over the nights, each with num_units, and
     only the first night's units are returned, since the next sleep replans.
-    Units beyond what serving needs go where they count most.
+    Units beyond what serving needs go where they count most. With task_credit,
+    each need's tasks served under tier m or better are at most the units that
+    reach it under tier m, and at most run_length in all.
     """
     num_days, num_beliefs = problem.weights.shape
     num_candidates = problem.kernels[0].shape[1]
@@ -223,6 +244,7 @@ def allocate_nights(problem: NightsProblem, num_units: int) -> NDArray[np.int64]
     lower = np.full(num_rows, -np.inf)
     upper = np.full(num_rows, np.inf)
     row = 0
+    credit = problem.task_credit
     for k, (d, i) in enumerate(needs):
         first_tier = num_units_vars + k * num_tiers
         for m in range(num_tiers):
@@ -230,11 +252,14 @@ def allocate_nights(problem: NightsProblem, num_units: int) -> NDArray[np.int64]
                 matrix[row, n * num_candidates : (n + 1) * num_candidates] = (
                     problem.kernels[m][i]
                 )
-            matrix[row, first_tier + m] = -(problem.run_length - 1e-6)
+            if credit:
+                matrix[row, first_tier : first_tier + m + 1] = -1.0
+            else:
+                matrix[row, first_tier + m] = -(problem.run_length - 1e-6)
             lower[row] = -problem.priors[m][i]
             row += 1
         matrix[row, first_tier : first_tier + num_tiers] = 1.0
-        upper[row] = 1.0
+        upper[row] = problem.run_length if credit else 1.0
         row += 1
     for n in range(num_days):
         matrix[row, n * num_candidates : (n + 1) * num_candidates] = 1.0
@@ -250,10 +275,11 @@ def allocate_nights(problem: NightsProblem, num_units: int) -> NDArray[np.int64]
         for m in range(num_tiers):
             cost[num_units_vars + k * num_tiers + m] = (
                 -problem.weights[d, i] * problem.values[m]
-            )
+            ) / (problem.run_length if credit else 1.0)
     integrality = np.zeros(num_vars)
     integrality[:num_candidates] = 1
-    integrality[num_units_vars:] = 1
+    if not credit:
+        integrality[num_units_vars:] = 1
     result = milp(
         c=cost,
         constraints=LinearConstraint(matrix.tocsr(), lower, upper),
@@ -263,7 +289,9 @@ def allocate_nights(problem: NightsProblem, num_units: int) -> NDArray[np.int64]
             np.concatenate(
                 [
                     np.full(num_units_vars, num_units),
-                    np.ones(len(needs) * num_tiers),
+                    np.full(
+                        len(needs) * num_tiers, problem.run_length if credit else 1.0
+                    ),
                 ]
             ),
         ),
@@ -425,6 +453,7 @@ class HorizonAllocationSource(BeliefSource[HiddenParamsType, PlannerParamsType])
             ],
             values=[t.value for t in tiers],
             run_length=self._model.run_length,
+            task_credit=self._model.task_credit,
         )
         if self._rule == "one_step_greedy":
             units = allocate_one_unit_at_a_time(problem, num_iterations)

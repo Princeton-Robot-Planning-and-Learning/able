@@ -17,7 +17,6 @@ from multiprocessing import Pool
 import numpy as np
 
 from able import approaches as ap
-from able.envs.friction import calendar as friction_calendar
 from able.envs.friction.calendar import make_friction_calendar_domain
 from able.planners.friction_recall import FrictionRecallPlanner, StoredPush
 from able.structs import Budget
@@ -41,15 +40,6 @@ APPROACHES = {
 }
 
 
-# Forecast mixes to try in place of the env's FORECASTS: chances of no, light and
-# heavy rain for each kind of day, every kind equally likely.
-FORECAST_MIXES = {
-    "even_storm": ((0.95, 0.05, 0.0), (0.7, 0.25, 0.05), (1 / 3, 1 / 3, 1 / 3)),
-    "all_storm": ((0.4, 0.4, 0.2),),
-    "all_even": ((1 / 3, 1 / 3, 1 / 3),),
-}
-
-
 def _stub_search(*_args, **_kwargs):
     return [StoredPush(0.0, 0.0, None, (0.0, 0.0))]
 
@@ -59,13 +49,10 @@ def run(job):
     calendar_seed, name, args = job
     FrictionRecallPlanner._search = _stub_search  # pylint: disable=protected-access
     FrictionRecallPlanner.replays = lambda *_: True
-    if args.forecasts:
-        friction_calendar.FORECASTS = FORECAST_MIXES[args.forecasts]
     domain = make_friction_calendar_domain(
         calendar_seed % 8,
         calendar=args.calendar,
         step=args.step,
-        grid=args.grid,
         max_slick=args.max_slick,
         calendar_seed=calendar_seed,
         notice=args.notice,
@@ -85,7 +72,6 @@ def run(job):
             planning_budget=budgets,
             horizon=args.lookahead,
         )
-    kwargs.update(key_resolution=args.grid)
     if "rule" in kwargs:
         kwargs.update(
             num_units=args.units,
@@ -144,7 +130,6 @@ def main() -> None:
     parser.add_argument("--first-radius", type=int, default=0)
     parser.add_argument("--units", type=int, default=4)
     parser.add_argument("--step", type=float, default=0.2)
-    parser.add_argument("--grid", type=float, default=0.1)
     parser.add_argument("--max-slick", type=float, default=1.0)
     parser.add_argument("--calendar", default="uneven")
     parser.add_argument("--notice", default="run")
@@ -157,8 +142,6 @@ def main() -> None:
     parser.add_argument("--calendars", type=int, default=24)
     parser.add_argument("--approaches", nargs="+", default=list(APPROACHES))
     parser.add_argument("--workers", type=int, default=12)
-    parser.add_argument("--forecasts", choices=list(FORECAST_MIXES))
-    parser.add_argument("--out", help="CSV to write each approach and calendar to")
     args = parser.parse_args()
     jobs = list(itertools.product(range(args.calendars), args.approaches, [args]))
     with Pool(args.workers) as pool:
@@ -168,11 +151,6 @@ def main() -> None:
     for name, seed, rate, solved in results:
         table[name][seed] = rate
         success[name][seed] = solved
-    if args.out:
-        with open(args.out, "w", encoding="utf-8") as file:
-            file.write("approach,calendar,slow_day,task_success\n")
-            for name, seed, rate, solved in results:
-                file.write(f"{name},{seed},{rate},{solved}\n")
     print(
         f"units={args.units} step={args.step} max_slick={args.max_slick} "
         f"lookahead={args.lookahead} tiers={args.tiers}"

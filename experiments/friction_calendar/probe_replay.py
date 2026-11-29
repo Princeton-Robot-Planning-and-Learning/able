@@ -60,7 +60,6 @@ def probe(job):
         survey_stddev=args.survey_stddev,
         goal_shift=args.goal_shift,
         routines=args.routines_file,
-        num_holes=args.num_holes,
     )
     tasks = domain.task_distribution
     assert isinstance(tasks, FrictionCalendarTaskDistribution)
@@ -85,11 +84,6 @@ def probe(job):
         robust=args.robust,
         night_sims=args.night_sims,
         finish=args.finish,
-    )
-    adapt = dict(
-        max_speed_change=args.max_speed_change,
-        replay_finish=args.replay_finish,
-        last_to_goal=args.last_to_goal,
     )
     rows = []
     for exercise in range(tasks.num_exercises):
@@ -117,7 +111,7 @@ def probe(job):
             )
             continue
         cache = default.model.fit(planner.get_plan_examples(task, plan_belief, policy))
-        params = dataclasses.replace(default, model=cache, **adapt)
+        params = dataclasses.replace(default, model=cache)
         for steps in range(args.max_steps + 1):
             for _ in range(args.replays_per_step):
                 day = _day_at(rng, plan_day, steps, top)
@@ -145,7 +139,6 @@ def probe(job):
                         check, check_dev = 1, max(devs)
                         break
                     devs.append(float(np.linalg.norm(puck - np.array(stored.stop))))
-                check = int(planner.replays(task, policy.pushes, frictions, params))
                 if check:
                     replay = planner.plan(
                         task, belief, params, Budget(max_iterations=1), rng
@@ -216,10 +209,6 @@ def main() -> None:
     parser.add_argument("--survey-stddev", type=float, default=0.05)
     parser.add_argument("--goal-shift", type=float, default=0.0)
     parser.add_argument("--finish", action="store_true")
-    parser.add_argument("--max-speed-change", type=float, default=0.0)
-    parser.add_argument("--replay-finish", action="store_true")
-    parser.add_argument("--last-to-goal", action="store_true")
-    parser.add_argument("--num-holes", type=int, default=4)
     parser.add_argument("--routines-file", default=ROUTINES_PATH.name)
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--out", type=Path, required=True)
