@@ -5,6 +5,7 @@
 import numpy as np
 import pytest
 
+from able.belief_updaters.range_of_motion import RangeOfMotionBeliefUpdater
 from able.beliefs.range_of_motion import RangeOfMotionBelief
 from able.envs.calendar import ExerciseTask
 from able.envs.limb.calendar import (
@@ -15,6 +16,9 @@ from able.envs.limb.calendar import (
     make_limb_calendar_domain,
 )
 from able.envs.simulated import SimulatedEnvironment
+from able.info_gatherers.push_to_limit import PushToLimitGatherer
+from able.learners.horizon import RolloutHorizonSource
+from able.structs import Budget
 
 
 def _get_parts(seed=1, **kwargs):
@@ -128,3 +132,44 @@ def test_other_calendars_and_offsets():
     assert any(
         np.array_equal(shifted, longer[offset : offset + 20]) for offset in range(12)
     )
+
+
+def test_days_advance_like_the_calendar(request):
+    """Advancing a belief day by day reaches the forecast, and advancing the truth
+    without jumps follows the real person."""
+    domain, tasks, env = _get_parts()
+    request.addfinalizer(domain.env_model.close)
+    belief = domain.initial_belief
+    stepped = belief
+    for day in range(1, 4):
+        stepped = tasks.advance(stepped, day - 1, day)
+    assert np.allclose(stepped.mean, tasks.forecast(belief, 3).mean)
+    truth = tasks.advance_truth(env.hidden_params, 0, 3, np.random.default_rng(0))
+    rng = np.random.default_rng(0)
+    for _ in range(3):
+        env.start_day(rng)
+    assert np.allclose(truth, env.hidden_params)
+
+
+def test_dreams_spread_with_queries(request):
+    """Under a population prior, dreams that ask queries land on more than one
+    belief, and dreams that ask none are the forecast."""
+    domain, tasks, _ = _get_parts(prior="population", drift_step=0.09, drift_prob=0.1)
+    request.addfinalizer(domain.env_model.close)
+    model = domain.env_model
+    updater = RangeOfMotionBeliefUpdater(
+        model.variant, model.query_model, model.settings.person, model.torque_noise
+    )
+    gatherer = PushToLimitGatherer(model.variant, updater)
+    rng = np.random.default_rng(0)
+    belief = domain.initial_belief
+
+    def make_source(num_queries):
+        budget = Budget(max_iterations=num_queries)
+        return RolloutHorizonSource(tasks, model, gatherer, updater, budget, 1)
+
+    asking = make_source(1)
+    dreams = [asking.draw_day(i, belief, None, rng).belief for i in range(8)]
+    assert len({tuple(np.round(d.mean, 4)) for d in dreams}) > 1
+    dream = make_source(0).draw_day(1, belief, None, rng).belief
+    assert np.allclose(dream.mean, belief.mean)

@@ -150,14 +150,17 @@ class LimbCalendarTaskDistribution(ExerciseTaskDistribution):
         person: LimbPerson,
         calendar: StiffnessCalendar,
         get_true_scales: Callable[[], NDArray[np.float64]],
-        drift_stddev: float = 0.0,
+        drift_step: float = 0.0,
+        drift_prob: float = 0.0,
     ) -> None:
         self._model = model
         self._person = person
         self._calendar = calendar
-        # How far, as a standard deviation (rad), each motion's stiffness may move
-        # off the calendar in a day without the robot being told.
-        self._drift_stddev = drift_stddev
+        # Each day, each motion's stiffness moves off the calendar by drift_step
+        # (rad) with probability drift_prob, without the robot being told.
+        self._drift_step = drift_step
+        self._drift_prob = drift_prob
+        self._drift_stddev = drift_step * np.sqrt(drift_prob)
         self._get_true_scales = get_true_scales
         self._day = 0
         self._variant: LimbVariant = model.variant
@@ -259,10 +262,34 @@ class LimbCalendarTaskDistribution(ExerciseTaskDistribution):
         )
 
     def forecast(self, belief: Belief[Any], days_ahead: int) -> RangeOfMotionBelief:
-        change = self._calendar.get(self._day + days_ahead) - self._calendar.get(
-            self._day
+        return self.advance(belief, 0, days_ahead)
+
+    def advance(self, belief: Belief[Any], start: int, end: int) -> RangeOfMotionBelief:
+        """A belief about the day start days from now, moved to the day end days
+        from now."""
+        change = self._calendar.get(self._day + end) - self._calendar.get(
+            self._day + start
         )
-        return self._shift_belief(belief, change, days_ahead)
+        return self._shift_belief(belief, change, end - start)
+
+    def advance_truth(
+        self,
+        scales: NDArray[np.float64],
+        start: int,
+        end: int,
+        rng: np.random.Generator,
+    ) -> NDArray[np.float64]:
+        """The scales of the day start days from now, moved to the day end days
+        from now by the calendar and by jumps off it, drawn as the person makes
+        them."""
+        scales = np.array(scales, dtype=np.float64)
+        for day in range(self._day + start + 1, self._day + end + 1):
+            change = self._calendar.get(day) - self._calendar.get(day - 1)
+            moves = rng.random(len(scales)) < self._drift_prob
+            signs = rng.choice([-1.0, 1.0], size=len(scales))
+            change = change + moves * signs * self._drift_step
+            scales = scales - change / self._magnitudes
+        return scales
 
     def predict_today(self, belief: Belief[Any]) -> RangeOfMotionBelief:
         """What a belief about yesterday's range of motion becomes today."""
@@ -385,7 +412,8 @@ def make_limb_calendar_domain(
         person,
         days,
         lambda: real_env.hidden_params,
-        drift_stddev=drift_step * np.sqrt(drift_prob),
+        drift_step=drift_step,
+        drift_prob=drift_prob,
     )
     mean, stddev = scales, np.full(num_motions, survey_stddev)
     if prior == "population":

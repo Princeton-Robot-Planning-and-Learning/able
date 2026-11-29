@@ -7,17 +7,21 @@ and split a sleep's units with the nights after it in mind.
 """
 
 from dataclasses import dataclass
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Protocol, Sequence
 
 import numpy as np
 from numpy.typing import NDArray
 from scipy.optimize import Bounds, LinearConstraint, milp
 from scipy.sparse import lil_matrix
 
+from able.belief_updaters.base import BeliefUpdater
 from able.beliefs.base import Belief
+from able.envs.base import EnvironmentModel
+from able.envs.simulated import SimulatedEnvironment
+from able.info_gatherers.base import InformationGatherer
 from able.learners.allocation import ALLOCATION_RULES, get_equal_features_transfer
-from able.learners.belief_sources import BeliefSource
-from able.structs import HiddenParamsType, PlannerParamsType
+from able.learners.belief_sources import BeliefSource, CurrentBeliefSource
+from able.structs import Budget, HiddenParamsType, PlannerParamsType
 
 Transfer = Callable[[NDArray[np.float64], NDArray[np.float64]], NDArray[np.float64]]
 
@@ -108,6 +112,70 @@ class HorizonSource(BeliefSource[HiddenParamsType, PlannerParamsType]):
         days_ahead = int(rng.integers(self._horizon))
         forecast = self._forecast(belief, days_ahead)
         dream = self._source.get_training_belief(iteration, forecast, params, rng)
+        return DayBelief(dream, days_ahead)
+
+
+class DayModel(Protocol):
+    """How beliefs and hidden parameters move from one coming day to another,
+    counted in days from now."""
+
+    def advance(self, belief: Belief[Any], start: int, end: int) -> Belief[Any]:
+        """The belief about day start moved to day end."""
+
+    def advance_truth(
+        self, hidden_params: Any, start: int, end: int, rng: np.random.Generator
+    ) -> Any:
+        """The hidden parameters of day start moved to day end."""
+
+
+class RolloutHorizonSource(HorizonSource[HiddenParamsType, PlannerParamsType]):
+    """Dreams of the coming days, each a rollout of the days up to it.
+
+    A dream for the day days_ahead from now samples the hidden parameters from
+    the belief and treats them as the truth. Each day from today on, the truth and
+    the belief move to that day, and the robot's information gatherer asks the
+    imagined truth its queries, which update the belief. The dream is the belief
+    on its day, after that day's queries.
+    """
+
+    def __init__(
+        self,
+        days: DayModel,
+        env_model: EnvironmentModel[Any, Any, Any, HiddenParamsType, Any, Any],
+        info_gatherer: InformationGatherer[HiddenParamsType, Any, Any],
+        belief_updater: BeliefUpdater[Any, Any, HiddenParamsType, Any, Any],
+        gathering_budget: Budget,
+        horizon: int,
+    ) -> None:
+        super().__init__(
+            CurrentBeliefSource(), lambda b, k: days.advance(b, 0, k), horizon
+        )
+        self._days = days
+        self._env_model = env_model
+        self._info_gatherer = info_gatherer
+        self._belief_updater = belief_updater
+        self._gathering_budget = gathering_budget
+
+    def draw_day(
+        self,
+        iteration: int,
+        belief: Belief[HiddenParamsType],
+        params: PlannerParamsType,
+        rng: np.random.Generator,
+    ) -> DayBelief[HiddenParamsType]:
+        del iteration, params  # unused because the dream asks only queries
+        days_ahead = int(rng.integers(self._horizon))
+        truth = belief.sample(rng)
+        dream = belief
+        for day in range(days_ahead + 1):
+            if day > 0:
+                truth = self._days.advance_truth(truth, day - 1, day, rng)
+                dream = self._days.advance(dream, day - 1, day)
+            if self._gathering_budget.max_iterations == 0:
+                continue
+            env = SimulatedEnvironment(self._env_model, truth, rng)
+            data = self._info_gatherer.gather(dream, env, self._gathering_budget, rng)
+            dream = self._belief_updater.update_from_queries(dream, data)
         return DayBelief(dream, days_ahead)
 
 
