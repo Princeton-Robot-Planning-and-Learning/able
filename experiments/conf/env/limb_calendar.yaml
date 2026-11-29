@@ -33,6 +33,9 @@ env:
     # motion, within survey_stddev) or "population" (the average person's range, with
     # the spread across people as its standard deviation).
     prior: survey
+    # In a query, the standard deviation (rad) of how far short of their limit the
+    # person stops.
+    query_noise: 0.05
   renderer: null
 budgets:
   sleep:

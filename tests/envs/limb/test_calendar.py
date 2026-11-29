@@ -173,3 +173,11 @@ def test_dreams_spread_with_queries(request):
     assert len({tuple(np.round(d.mean, 4)) for d in dreams}) > 1
     dream = make_source(0).draw_day(1, belief, None, rng).belief
     assert np.allclose(dream.mean, belief.mean)
+
+
+def test_query_noise_sets_where_the_person_stops(request):
+    """query_noise is the spread of how far short of their limit the person stops,
+    and the robot's updater uses the same spread."""
+    domain, _, _ = _get_parts(query_noise=0.02)
+    request.addfinalizer(domain.env_model.close)
+    assert domain.env_model.query_model.noise_stddev == 0.02
