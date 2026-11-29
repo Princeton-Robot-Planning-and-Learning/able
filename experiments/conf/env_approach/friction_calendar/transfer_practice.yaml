@@ -19,3 +19,4 @@ finish: ${finish}
 plan_model: ${plan_model}
 repair_sims: ${repair_sims}
 repair_max_searches: ${repair_max_searches}
+awake_budget: ${awake_budget}

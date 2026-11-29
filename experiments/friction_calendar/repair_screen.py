@@ -35,7 +35,7 @@ def _run(planner, model, task, belief, params, truth, rng):
     try:
         policy = planner.plan(task, belief, params, Budget(max_iterations=1), rng)
     except PlanningFailure:
-        return 0, 1.0, 0.0, 0.0, time.perf_counter() - start
+        return 0, 1.0, 0.0, 0.0, time.perf_counter() - start, 0.0, 0.0
     state = task.initial_state
     while not state.ended and state.pushes < model.horizon:
         state = model.sample_next_state(state, policy.get_action(state), truth, rng)
@@ -46,6 +46,8 @@ def _run(planner, model, task, belief, params, truth, rng):
         stats.get("replayed_pushes", stats.get("plan_pushes", 0.0)),
         stats.get("repair_searches", 0.0),
         time.perf_counter() - start,
+        stats.get("slides", 0.0),
+        stats.get("finishing_shots", 0.0),
     )
 
 
@@ -100,6 +102,7 @@ def probe(job):
             for b in args.budgets:
                 for cap in args.caps:
                     limit = None if cap == 0 else cap
+                    awake = None if args.awake_budget == 0 else args.awake_budget
                     runs.append(
                         (
                             "repair",
@@ -110,6 +113,7 @@ def probe(job):
                                 model=cache,
                                 repair_sims=b,
                                 repair_max_searches=limit,
+                                awake_budget=awake,
                             ),
                         )
                     )
@@ -119,12 +123,15 @@ def probe(job):
                             b,
                             cap,
                             dataclasses.replace(
-                                default, repair_sims=b, repair_max_searches=limit
+                                default,
+                                repair_sims=b,
+                                repair_max_searches=limit,
+                                awake_budget=awake,
                             ),
                         )
                     )
             for kind, budget, cap, params in runs:
-                ok, sims, replayed, searches, seconds = _run(
+                ok, sims, replayed, searches, seconds, slides, shots = _run(
                     planner,
                     model,
                     task,
@@ -149,6 +156,8 @@ def probe(job):
                         replayed=replayed,
                         searches=searches,
                         seconds=round(seconds, 3),
+                        slides=slides,
+                        shots=shots,
                         plan_pushes=len(plan.pushes),
                     )
                 )
@@ -162,6 +171,8 @@ def main() -> None:
     parser.add_argument("--plan-days", type=int, default=4)
     parser.add_argument("--max-steps", type=int, default=3)
     parser.add_argument("--budgets", type=int, nargs="+", default=[20, 50, 200])
+    # Slides a task may use while awake; 0 for no limit.
+    parser.add_argument("--awake-budget", type=int, default=0)
     # Most POMCPOW searches per task; 0 for no limit.
     parser.add_argument("--caps", type=int, nargs="+", default=[0])
     parser.add_argument("--grid", type=float, default=0.1)

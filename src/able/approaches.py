@@ -1676,6 +1676,7 @@ def _make_friction_calendar_planner(
     plan_model: str = "nearest",
     repair_sims: int = 0,
     repair_max_searches: int | None = None,
+    awake_budget: int | None = None,
 ) -> tuple[FrictionRecallPlanner, FrictionCalendarTaskDistribution]:
     """The recalling planner, whose plan cache holds one plan per task and day type
     and lends the nearest day's, and the calendar's task distribution. A replay
@@ -1683,8 +1684,8 @@ def _make_friction_calendar_planner(
     plans take finishing shots if finish. With plan_model "kernel", the robot
     replays a plan averaged from the stored plans for similar days instead (see
     PlanKernelModel). With repair_sims, a replay that strays is finished by POMCPOW
-    with that many simulations a push, searching at most repair_max_searches pushes
-    (see RecallParams). Training plans
+    with that many simulations a push, searching at most repair_max_searches pushes,
+    and planning a task while awake may use awake_budget slides (see RecallParams). Training plans
     are stored in plan_dir/routine<seed>, if plan_dir is given."""
     env_model, tasks = domain.env_model, domain.task_distribution
     assert isinstance(env_model, FrictionModel)
@@ -1715,6 +1716,7 @@ def _make_friction_calendar_planner(
         finish=finish,
         repair_sims=repair_sims,
         repair_max_searches=repair_max_searches,
+        awake_budget=awake_budget,
     )
     planner = FrictionRecallPlanner(
         env_model,
@@ -1737,6 +1739,7 @@ def make_friction_calendar_scratch_robot(
     plan_model: str = "nearest",
     repair_sims: int = 0,
     repair_max_searches: int | None = None,
+    awake_budget: int | None = None,
     recorder: CycleRecorder[FrictionState, FrictionTask, ArmArray] | None = None,
 ) -> FrictionRobot:
     """A robot for the friction calendar that has no stored plans and never
@@ -1753,6 +1756,7 @@ def make_friction_calendar_scratch_robot(
         plan_model,
         repair_sims,
         repair_max_searches,
+        awake_budget,
     )
     env_model = domain.env_model
     assert isinstance(env_model, FrictionModel)
@@ -1781,6 +1785,7 @@ def _make_friction_calendar_learning_robot(
     plan_model: str,
     repair_sims: int,
     repair_max_searches: int | None,
+    awake_budget: int | None,
 ) -> FrictionRobot:
     planner, tasks = _make_friction_calendar_planner(
         domain,
@@ -1793,6 +1798,7 @@ def _make_friction_calendar_learning_robot(
         plan_model,
         repair_sims,
         repair_max_searches,
+        awake_budget,
     )
     env_model = domain.env_model
     assert isinstance(env_model, FrictionModel)
@@ -1822,6 +1828,7 @@ def make_friction_calendar_current_belief_robot(
     plan_model: str = "nearest",
     repair_sims: int = 0,
     repair_max_searches: int | None = None,
+    awake_budget: int | None = None,
     recorder: CycleRecorder[FrictionState, FrictionTask, ArmArray] | None = None,
 ) -> FrictionRobot:
     """A robot for the friction calendar whose units all train under its forecast
@@ -1840,6 +1847,7 @@ def make_friction_calendar_current_belief_robot(
         plan_model,
         repair_sims,
         repair_max_searches,
+        awake_budget,
     )
 
 
@@ -1859,6 +1867,7 @@ def make_friction_calendar_dreaming_robot(
     plan_model: str = "nearest",
     repair_sims: int = 0,
     repair_max_searches: int | None = None,
+    awake_budget: int | None = None,
     recorder: CycleRecorder[FrictionState, FrictionTask, ArmArray] | None = None,
 ) -> FrictionRobot:
     """A robot for the friction calendar that trains under the beliefs it forecasts
@@ -1877,6 +1886,7 @@ def make_friction_calendar_dreaming_robot(
         plan_model,
         repair_sims,
         repair_max_searches,
+        awake_budget,
     )
 
 
@@ -1897,6 +1907,7 @@ def make_friction_calendar_belief_coverage_robot(
     plan_model: str = "nearest",
     repair_sims: int = 0,
     repair_max_searches: int | None = None,
+    awake_budget: int | None = None,
     recorder: CycleRecorder[FrictionState, FrictionTask, ArmArray] | None = None,
 ) -> FrictionRobot:
     """A robot for the friction calendar that trains under the farthest of
@@ -1920,6 +1931,7 @@ def make_friction_calendar_belief_coverage_robot(
         plan_model,
         repair_sims,
         repair_max_searches,
+        awake_budget,
     )
 
 
@@ -1947,6 +1959,7 @@ def make_friction_calendar_allocation_robot(
     plan_model: str = "nearest",
     repair_sims: int = 0,
     repair_max_searches: int | None = None,
+    awake_budget: int | None = None,
     recorder: CycleRecorder[FrictionState, FrictionTask, ArmArray] | None = None,
 ) -> FrictionRobot:
     """A robot for the friction calendar that splits each sleep's num_units among
@@ -1995,6 +2008,7 @@ def make_friction_calendar_allocation_robot(
         plan_model,
         repair_sims,
         repair_max_searches,
+        awake_budget,
     )
 
 

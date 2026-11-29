@@ -204,3 +204,26 @@ def test_repair_stops_at_its_search_limit(domain):
     state = model.sample_next_state(state, policy.get_action(state), truth, rng)
     assert policy.get_action(state).angle == NO_PUSH.angle
     assert policy.get_planning_stats()["repair_searches"] == 1
+
+
+def test_awake_budget_stops_planning(domain):
+    """Without a plan the repair tries a finishing shot first, and once the awake
+    budget's slides are spent it gives up."""
+    planner, tasks = _make_friction_calendar_planner(
+        domain, 0.1, 200, 0, None, repair_sims=10, awake_budget=10
+    )
+    task, rng = tasks.get_tasks()[0], np.random.default_rng(0)
+    policy = planner.plan(
+        task,
+        domain.initial_belief,
+        planner.get_default_params(),
+        Budget(max_iterations=1),
+        rng,
+    )
+    model, state = domain.env_model, task.initial_state
+    truth = domain.real_env.hidden_params
+    state = model.sample_next_state(state, policy.get_action(state), truth, rng)
+    stats = policy.get_planning_stats()
+    assert stats["slides"] >= 3660
+    if not state.ended:
+        assert policy.get_action(state).angle == NO_PUSH.angle
