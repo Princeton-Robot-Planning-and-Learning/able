@@ -140,10 +140,12 @@ def test_weather_is_learned_each_morning():
             tasks.start_day(rng)
             belief = domain.predict_belief(belief)
         schedule = tasks._calendar.get(day)  # pylint: disable=protected-access
-        assert np.allclose(tasks.get_midpoint(belief), schedule, atol=1e-6)
+        assert np.allclose(tasks.get_midpoint(belief)[:3], schedule, atol=1e-6)
         data = WeatherGatherer().gather(belief, env, None, rng)
         belief = updater.update_from_queries(belief, data)
-        assert np.allclose(tasks.get_midpoint(belief), tasks.true_slick(day), atol=1e-6)
+        midpoint = tasks.get_midpoint(belief)
+        assert np.allclose(midpoint[:3], tasks.true_slick(day), atol=1e-6)
+        assert np.allclose(midpoint[3:], 0.0, atol=1e-6)
         assert np.allclose(np.log(belief.mean), np.log(env.hidden_params), atol=0.02)
         rainy += not np.allclose(tasks.true_slick(day), schedule)
     assert rainy > 0

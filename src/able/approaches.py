@@ -26,6 +26,7 @@ from able.envs.calendar_arm import CalendarArmDomain, CalendarTaskDistribution
 from able.envs.friction.calendar import (
     CalendarFrictionBeliefUpdater,
     FrictionCalendarTaskDistribution,
+    SlickBelief,
     WeatherGatherer,
 )
 from able.envs.friction.model import FrictionModel, FrictionState, FrictionTask
@@ -1663,8 +1664,8 @@ def make_limb_calendar_allocation_robot(
 def make_calendar_friction_features(
     tasks: FrictionCalendarTaskDistribution, key_resolution: float
 ) -> Callable[[Belief[Any]], NDArray[np.float64]]:
-    """A function from a belief to each zone's believed slick in steps of the plan
-    cache's resolution."""
+    """A function from a belief to its midpoint (each zone's slick and correction) in
+    steps of the plan cache's resolution."""
 
     def get_features(belief: Belief[Any]) -> NDArray[np.float64]:
         return np.round(tasks.get_midpoint(belief) / key_resolution)
@@ -1707,14 +1708,14 @@ def _make_friction_calendar_planner(
         return np.concatenate([[task.exercise], tasks.get_midpoint(belief)])
 
     model: ConditionalModel = ExactMatchCache(
-        key_resolution=(1.0,) + (key_resolution,) * num_zones,
+        key_resolution=(1.0,) + (key_resolution,) * (2 * num_zones),
         max_per_key=1,
         max_key_distance=_ANY_KEY_DISTANCE,
         num_exact_dims=1,
         sum_distance=True,
     )
     if plan_model == "kernel":
-        model = PlanKernelModel(bandwidths=(key_resolution,) * num_zones)
+        model = PlanKernelModel(bandwidths=(key_resolution,) * (2 * num_zones))
     else:
         assert plan_model == "nearest", f"Unknown plan model {plan_model!r}"
     params = FrictionRecallParams(
@@ -2064,7 +2065,10 @@ def make_friction_calendar_allocation_robot(
 
     def average(a: Belief[Any], b: Belief[Any]) -> Belief[Any]:
         assert isinstance(a, ParticleBelief) and isinstance(b, ParticleBelief)
-        return a.scaled(np.exp((np.log(b.mean) - np.log(a.mean)) / 2.0))
+        middle = a.scaled(np.exp((np.log(b.mean) - np.log(a.mean)) / 2.0))
+        assert isinstance(a, SlickBelief) and isinstance(b, SlickBelief)
+        assert isinstance(middle, SlickBelief)
+        return middle.with_slick((a.slick + b.slick) / 2.0)
 
     model = HorizonModel(
         get_features=make_calendar_friction_features(tasks, key_resolution),
