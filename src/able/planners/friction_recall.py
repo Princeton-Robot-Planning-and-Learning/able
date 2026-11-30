@@ -471,7 +471,7 @@ class FrictionRecallPlanner(
         params: RecallParams,
         budget: Budget,
         rng: np.random.Generator,
-    ) -> FrictionReplayPolicy:
+    ) -> Policy[FrictionState, Push]:
         assert isinstance(belief, ParticleBelief), "Need a ParticleBelief"
         assert isinstance(task, ExerciseTask), "Need an exercise"
         if params.training:

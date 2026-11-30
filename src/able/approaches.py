@@ -1685,7 +1685,8 @@ def _make_friction_calendar_planner(
     replays a plan averaged from the stored plans for similar days instead (see
     PlanKernelModel). With repair_sims, a replay that strays is finished by POMCPOW
     with that many simulations a push, searching at most repair_max_searches pushes,
-    and planning a task while awake may use awake_budget slides (see RecallParams). Training plans
+    and planning a task while awake may use awake_budget slides (see RecallParams).
+    Training plans
     are stored in plan_dir/routine<seed>, if plan_dir is given."""
     env_model, tasks = domain.env_model, domain.task_distribution
     assert isinstance(env_model, FrictionModel)
