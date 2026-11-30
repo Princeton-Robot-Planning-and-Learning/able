@@ -4,6 +4,9 @@ horizon: ${lookahead}
 # Chance that a day goes well once every task has a plan within r steps of key
 # resolution of the day's slick, for r = 0, 1, ... (see env/friction_calendar.yaml).
 tier_values: ${tier_values}
+# Whether a day counts per task, with tier_values as each task's chances.
+task_credit: ${task_credit}
+day_bonus: ${day_bonus}
 first_radius: 0
 dreams_per_unit: 16
 key_resolution: 0.1
@@ -13,3 +16,4 @@ seed: ${seed}
 plan_dir: ${plan_dir}
 tube: ${tube}
 finish: ${finish}
+plan_model: ${plan_model}

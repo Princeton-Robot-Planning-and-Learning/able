@@ -123,7 +123,7 @@ from able.learners.site_focus import (
 from able.models.base import ConditionalModel
 from able.models.exact_match_cache import ExactMatchCache
 from able.models.kernel_regression import KernelRegressor
-from able.planners.friction_recall import FrictionRecallPlanner
+from able.planners.friction_recall import FrictionRecallPlanner, PlanKernelModel
 from able.planners.friction_recall import RecallParams as FrictionRecallParams
 from able.planners.limb_recall import LimbRecallPlanner, RecallParams
 from able.planners.mpc import LimbMPCPlanner, MPCParams, SeedConfig
@@ -1673,11 +1673,14 @@ def _make_friction_calendar_planner(
     plan_dir: str | None,
     tube: float | None = None,
     finish: bool = False,
+    plan_model: str = "nearest",
 ) -> tuple[FrictionRecallPlanner, FrictionCalendarTaskDistribution]:
     """The recalling planner, whose plan cache holds one plan per task and day type
     and lends the nearest day's, and the calendar's task distribution. A replay
     stays within the tube (m) of the plan's stops, if it is given, and training
-    plans take finishing shots if finish. Training plans
+    plans take finishing shots if finish. With plan_model "kernel", the robot
+    replays a plan averaged from the stored plans for similar days instead (see
+    PlanKernelModel). Training plans
     are stored in plan_dir/routine<seed>, if plan_dir is given."""
     env_model, tasks = domain.env_model, domain.task_distribution
     assert isinstance(env_model, FrictionModel)
@@ -1690,14 +1693,19 @@ def _make_friction_calendar_planner(
         assert isinstance(task, ExerciseTask), "Need an exercise"
         return np.concatenate([[task.exercise], tasks.get_midpoint(belief)])
 
+    model: ConditionalModel = ExactMatchCache(
+        key_resolution=(1.0,) + (key_resolution,) * num_zones,
+        max_per_key=1,
+        max_key_distance=_ANY_KEY_DISTANCE,
+        num_exact_dims=1,
+        sum_distance=True,
+    )
+    if plan_model == "kernel":
+        model = PlanKernelModel(bandwidths=(key_resolution,) * num_zones)
+    else:
+        assert plan_model == "nearest", f"Unknown plan model {plan_model!r}"
     params = FrictionRecallParams(
-        model=ExactMatchCache(
-            key_resolution=(1.0,) + (key_resolution,) * num_zones,
-            max_per_key=1,
-            max_key_distance=_ANY_KEY_DISTANCE,
-            num_exact_dims=1,
-            sum_distance=True,
-        ),
+        model=model,
         night_sims=night_sims,
         tube=tube,
         finish=finish,
@@ -1720,13 +1728,14 @@ def make_friction_calendar_scratch_robot(
     plan_dir: str | None = None,
     tube: float | None = None,
     finish: bool = False,
+    plan_model: str = "nearest",
     recorder: CycleRecorder[FrictionState, FrictionTask, ArmArray] | None = None,
 ) -> FrictionRobot:
     """A robot for the friction calendar that has no stored plans and never
     learns."""
     del recorder  # unused because the robot imagines nothing while it sleeps
     planner, tasks = _make_friction_calendar_planner(
-        domain, key_resolution, night_sims, seed, plan_dir, tube, finish
+        domain, key_resolution, night_sims, seed, plan_dir, tube, finish, plan_model
     )
     env_model = domain.env_model
     assert isinstance(env_model, FrictionModel)
@@ -1752,9 +1761,10 @@ def _make_friction_calendar_learning_robot(
     plan_dir: str | None,
     tube: float | None,
     finish: bool,
+    plan_model: str,
 ) -> FrictionRobot:
     planner, tasks = _make_friction_calendar_planner(
-        domain, key_resolution, night_sims, seed, plan_dir, tube, finish
+        domain, key_resolution, night_sims, seed, plan_dir, tube, finish, plan_model
     )
     env_model = domain.env_model
     assert isinstance(env_model, FrictionModel)
@@ -1781,6 +1791,7 @@ def make_friction_calendar_current_belief_robot(
     plan_dir: str | None = None,
     tube: float | None = None,
     finish: bool = False,
+    plan_model: str = "nearest",
     recorder: CycleRecorder[FrictionState, FrictionTask, ArmArray] | None = None,
 ) -> FrictionRobot:
     """A robot for the friction calendar whose units all train under its forecast
@@ -1796,6 +1807,7 @@ def make_friction_calendar_current_belief_robot(
         plan_dir,
         tube,
         finish,
+        plan_model,
     )
 
 
@@ -1812,6 +1824,7 @@ def make_friction_calendar_dreaming_robot(
     plan_dir: str | None = None,
     tube: float | None = None,
     finish: bool = False,
+    plan_model: str = "nearest",
     recorder: CycleRecorder[FrictionState, FrictionTask, ArmArray] | None = None,
 ) -> FrictionRobot:
     """A robot for the friction calendar that trains under the beliefs it forecasts
@@ -1827,6 +1840,7 @@ def make_friction_calendar_dreaming_robot(
         plan_dir,
         tube,
         finish,
+        plan_model,
     )
 
 
@@ -1844,6 +1858,7 @@ def make_friction_calendar_belief_coverage_robot(
     plan_dir: str | None = None,
     tube: float | None = None,
     finish: bool = False,
+    plan_model: str = "nearest",
     recorder: CycleRecorder[FrictionState, FrictionTask, ArmArray] | None = None,
 ) -> FrictionRobot:
     """A robot for the friction calendar that trains under the farthest of
@@ -1864,6 +1879,7 @@ def make_friction_calendar_belief_coverage_robot(
         plan_dir,
         tube,
         finish,
+        plan_model,
     )
 
 
@@ -1879,6 +1895,8 @@ def make_friction_calendar_allocation_robot(
     tier_values: tuple[float, ...] = (1.0, 0.5),
     first_radius: int = 0,
     day_type_steps: int = 1,
+    task_credit: bool = False,
+    day_bonus: float = 0.0,
     dreams_per_unit: int = 16,
     key_resolution: float = 0.1,
     night_sims: int = 500,
@@ -1886,13 +1904,16 @@ def make_friction_calendar_allocation_robot(
     plan_dir: str | None = None,
     tube: float | None = None,
     finish: bool = False,
+    plan_model: str = "nearest",
     recorder: CycleRecorder[FrictionState, FrictionTask, ArmArray] | None = None,
 ) -> FrictionRobot:
     """A robot for the friction calendar that splits each sleep's num_units among
     the coming days by an allocation rule, planning the next horizon nights together
     (see make_calendar_allocation_robot()). Tier r serves days within first_radius
     + r steps of slick, summed over zones, with tier_values[r]. A day type is a bin
-    of day_type_steps steps in each zone's slick."""
+    of day_type_steps steps in each zone's slick. With task_credit, a day counts per
+    task, plus day_bonus once whole (see HorizonModel), and tier_values are each
+    task's chances."""
     del gathering_budget, execution_budget, planning_budget, recorder  # unused
     tasks = domain.task_distribution
     assert isinstance(tasks, FrictionCalendarTaskDistribution)
@@ -1910,6 +1931,8 @@ def make_friction_calendar_allocation_robot(
         ),
         between=average,
         independent_transfer=make_bin_transfer(day_type_steps),
+        task_credit=task_credit,
+        day_bonus=day_bonus,
     )
     return _make_friction_calendar_learning_robot(
         domain,
@@ -1927,6 +1950,7 @@ def make_friction_calendar_allocation_robot(
         plan_dir,
         tube,
         finish,
+        plan_model,
     )
 
 

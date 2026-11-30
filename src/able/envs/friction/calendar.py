@@ -136,21 +136,27 @@ FORECASTS = ((0.95, 0.05, 0.0), (0.7, 0.25, 0.05), (0.4, 0.4, 0.2))
 @dataclass(frozen=True, eq=False)
 class Weather:
     """A forecast of rain for every day, the rain that falls, and what it does:
-    each level of rain makes one zone (the entrance) slick_per_level slicker, up to
-    max_slick."""
+    each level of rain makes the zones it reaches (the entrances) slick_per_level
+    slicker, up to max_slick. With damp_slick, each outcome is a level of rain and a
+    level of mopping of the main entrance, the first zone (3 * rain + mop), and each
+    level of mopping adds damp_slick more there."""
 
     chances: NDArray[np.float64]
     levels: NDArray[np.int64]
-    zone: int
+    zones: tuple[int, ...]
     slick_per_level: float
     max_slick: float
+    damp_slick: float = 0.0
 
     def slick(self, schedule: NDArray[np.float64], level: int) -> NDArray[np.float64]:
-        """The day's slick per zone with the schedule and a level of rain."""
+        """The day's slick per zone with the schedule and an outcome."""
+        rain, mop = divmod(level, 3) if self.damp_slick > 0.0 else (level, 0)
         slick = np.array(schedule, dtype=np.float64)
-        slick[self.zone] = min(
-            self.max_slick, slick[self.zone] + level * self.slick_per_level
-        )
+        for i, zone in enumerate(self.zones):
+            added = rain * self.slick_per_level + (
+                mop * self.damp_slick if i == 0 else 0
+            )
+            slick[zone] = min(self.max_slick, slick[zone] + added)
         return np.round(slick, 6)
 
 
@@ -160,15 +166,25 @@ def sample_weather(
     slick_per_level: float,
     max_slick: float,
     rng: np.random.Generator,
+    num_rain_zones: int = 1,
+    damp_slick: float = 0.0,
+    damp_chances: tuple[float, float, float] = (0.4, 0.2, 0.4),
 ) -> Weather:
     """A random forecast (clear, cloudy or stormy) for each day, the rain drawn from
-    it, and a random entrance zone."""
+    it, and num_rain_zones random entrance zones. With damp_slick, the main entrance
+    is also mopped each morning to a level drawn from damp_chances, unknown until
+    then."""
     kinds = rng.integers(len(FORECASTS), size=num_days)
     chances = np.array([FORECASTS[k] for k in kinds])
-    levels = np.array([rng.choice(3, p=c) for c in chances], dtype=np.int64)
-    return Weather(
-        chances, levels, int(rng.integers(num_zones)), slick_per_level, max_slick
+    if damp_slick > 0.0:
+        chances = np.array([np.outer(c, damp_chances).ravel() for c in chances])
+    levels = np.array([rng.choice(len(c), p=c) for c in chances], dtype=np.int64)
+    zones = (
+        (int(rng.integers(num_zones)),)
+        if num_rain_zones == 1
+        else tuple(sorted(int(z) for z in rng.permutation(num_zones)[:num_rain_zones]))
     )
+    return Weather(chances, levels, zones, slick_per_level, max_slick, damp_slick)
 
 
 @dataclass(frozen=True)
@@ -300,7 +316,7 @@ class FrictionCalendarTaskDistribution(ExerciseTaskDistribution):
         level = (
             int(np.argmax(chances))
             if likely
-            else int(self._dream_rng.choice(3, p=chances))
+            else int(self._dream_rng.choice(len(chances), p=chances))
         )
         return self._weather.slick(schedule, level)
 
@@ -368,6 +384,7 @@ def sample_cleaning_week(
     num_zones: int = 3,
     grid: float = 0.1,
     drift_zones: int = 0,
+    drift_every: int = 1,
 ) -> StiffnessCalendar:
     """A floor-care week, drawn once: the 7 days' slick per zone, repeated.
 
@@ -377,7 +394,8 @@ def sample_cleaning_week(
     night. On Sunday one zone is waxed for a weekend event, and the wax is stripped
     before Monday. The first week is drawn until its 7 days all differ. With
     drift_zones, each later week moves that many random zones' polish levels one
-    grid step up or down, turning back at the ends of the levels. Every value is a
+    grid step up or down, turning back at the ends of the levels, every drift_every
+    weeks (the weeks between repeat the last one). Every value is a
     multiple of grid within [0, max_slick].
     """
     top = round(max_slick / grid)
@@ -395,7 +413,8 @@ def sample_cleaning_week(
     weeks = [week]
     while 7 * len(weeks) < num_days:
         polish_levels = polish_levels.copy()
-        for z in rng.permutation(num_zones)[:drift_zones]:
+        drifts = drift_zones if len(weeks) % drift_every == 0 else 0
+        for z in rng.permutation(num_zones)[:drifts]:
             move = int(rng.choice([-1, 1]))
             if not levels[0] <= polish_levels[z] + move <= levels[-1]:
                 move = -move
@@ -443,11 +462,17 @@ def make_friction_calendar_domain(
     measurement_noise: bool = False,
     routines: str = ROUTINES_PATH.name,
     calendar_seed: int | None = None,
+    drift_every: int = 1,
+    drift_zones: int = 1,
+    rain_zones: int = 1,
+    damp_slick: float = 0.0,
+    damp_chances: tuple[float, float, float] = (0.4, 0.2, 0.4),
 ) -> FrictionDomain:
     """Routine number seed from the routines file next to this module (see
     ROUTINES_PATH) on threeroutes with 8 floors, and a random calendar of the kind:
     one of sample_calendar()'s, or a cleaning week that repeats (CLEANING_WEEK) or
-    drifts by one zone a week (DRIFTING_WEEK, see sample_cleaning_week()). With
+    drifts by drift_zones zones every drift_every weeks (DRIFTING_WEEK, see
+    sample_cleaning_week()). With
     notice "week", the robot learns each week's calendar on its Monday and expects
     the current week to repeat until then; with "run", it knows the whole calendar.
     With weather, rain from a known forecast makes one zone rain_slick slicker per
@@ -475,9 +500,9 @@ def make_friction_calendar_domain(
     num_zones = int(zones.max()) + 1
     if calendar in (CLEANING_WEEK, DRIFTING_WEEK):
         assert grid is not None, "A cleaning week needs a grid"
-        drift_zones = 1 if calendar == DRIFTING_WEEK else 0
+        drift_zones = drift_zones if calendar == DRIFTING_WEEK else 0
         days = sample_cleaning_week(
-            num_days, step, max_slick, rng, num_zones, grid, drift_zones
+            num_days, step, max_slick, rng, num_zones, grid, drift_zones, drift_every
         )
     else:
         days = sample_calendar(
@@ -491,6 +516,9 @@ def make_friction_calendar_domain(
             rain_slick,
             max_slick,
             np.random.default_rng([seed, 13]),
+            rain_zones,
+            damp_slick,
+            (damp_chances[0], damp_chances[1], damp_chances[2]),
         )
         true_days = StiffnessCalendar(
             np.array(
