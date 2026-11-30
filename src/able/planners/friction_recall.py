@@ -1,5 +1,6 @@
 """A friction planner that replays stored push plans while awake."""
 
+import hashlib
 import json
 import math
 from dataclasses import dataclass, field, replace
@@ -404,8 +405,8 @@ class FrictionRecallPlanner(
     puck stopped if they reach the goal and their replay does too, trying again
     with new random numbers up to night_attempts times. The random numbers come
     from the exercise and the belief's features, so a training plan does not depend
-    on when it is made or on who makes it, and with plan_dir, plans are stored
-    there and reused.
+    on when it is made or on who makes it. With plan_dir, plans are stored there and
+    reused for the same features and believed frictions.
 
     get_features gives the model's input for a task under a belief, and starts with
     the exercise.
@@ -659,10 +660,14 @@ class FrictionRecallPlanner(
                 return False
         return False
 
-    def _plan_path(self, key: tuple[int, ...]) -> Path | None:
+    def _plan_path(
+        self, key: tuple[int, ...], frictions: NDArray[np.float64]
+    ) -> Path | None:
+        """Where the plan for a task and day type under these frictions is stored."""
         if self._plan_dir is None:
             return None
-        return self._plan_dir / f"plan_{'_'.join(str(k) for k in key)}.json"
+        digest = hashlib.sha1(frictions.tobytes()).hexdigest()[:12]
+        return self._plan_dir / f"plan_{'_'.join(str(k) for k in key)}_{digest}.json"
 
     def _plan_for_training(
         self, task: ExerciseTask, belief: ParticleBelief, params: RecallParams
@@ -670,7 +675,12 @@ class FrictionRecallPlanner(
         frictions = np.asarray(np.round(belief.mean, 6), dtype=np.float64)
         features = self._get_features(task, belief)
         key = tuple(int(v) for v in np.round(features * 1000))
-        path = self._plan_path(key)
+        # Days whose frictions are as first believed keep the random numbers they
+        # had before corrections were part of the features.
+        num_zones = (len(key) - 1) // 2
+        if not any(key[1 + num_zones :]):
+            key = key[: 1 + num_zones]
+        path = self._plan_path(key, frictions)
         if path is not None and path.exists():
             data = json.loads(path.read_text(encoding="utf-8"))
             if data["pushes"] is None:

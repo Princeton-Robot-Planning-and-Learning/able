@@ -69,10 +69,9 @@ def probe(job):
     top = round(1.0 / args.grid)
     base = load_routine(routine, ROUTINES_PATH.with_name(args.routines_file)).base
     belief0 = domain.initial_belief
-    slick0 = tasks.get_midpoint(belief0)
 
     def belief_at(day):
-        return belief0.scaled(np.exp(-(day * args.grid - slick0)[zones]))
+        return tasks.shift(belief0, day * args.grid - belief0.slick)
 
     rng = np.random.default_rng([routine, plan_day_index, 7])
     plan_day = _random_day(rng, num_zones, top)

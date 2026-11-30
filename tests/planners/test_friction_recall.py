@@ -261,3 +261,109 @@ def test_aim_keeps_a_push_that_already_stops_where_planned(domain):
         assert PuckWorld.num_slides - before <= len(planner.pomdp.stances) + 1
         return
     pytest.fail("No feasible push to test")
+
+
+def test_population_prior_spreads_like_the_routines():
+    """A population prior is centered on the average routine and spreads about as
+    much as the routines' base frictions do."""
+    survey = make_friction_calendar_domain(1)
+    population = make_friction_calendar_domain(1, prior="population")
+    try:
+        spread = np.log(population.initial_belief.particles).std(axis=0)
+        assert (
+            spread.mean()
+            > 5 * np.log(survey.initial_belief.particles).std(axis=0).mean()
+        )
+    finally:
+        survey.env_model.close()
+        population.env_model.close()
+
+
+def test_rollout_dreams_probe_the_imagined_truth():
+    """Dreams with probes move away from the plain forecast, and without probes a
+    dream is the forecast of its day."""
+    # pylint: disable=import-outside-toplevel
+    from able.approaches import FrictionRolloutSource, _friction_model
+
+    domain = make_friction_calendar_domain(1, prior="population", weather=True)
+    try:
+        tasks, belief = domain.task_distribution, domain.initial_belief
+        rng = np.random.default_rng(0)
+        plain = FrictionRolloutSource(tasks, _friction_model(domain), Budget(), 3)
+        dream = plain.draw_day(1, belief, None, rng)
+        assert 0 <= dream.days_ahead < 3
+        assert np.allclose(
+            np.log(dream.belief.particles).std(0), np.log(belief.particles).std(0)
+        )
+        probing = FrictionRolloutSource(
+            tasks, _friction_model(domain), Budget(max_iterations=2), 3
+        )
+        dreams = [probing.draw_day(1, belief, None, rng) for _ in range(3)]
+        assert all(
+            np.log(d.belief.particles).std(0).mean()
+            < np.log(belief.particles).std(0).mean()
+            for d in dreams
+        )
+    finally:
+        domain.env_model.close()
+
+
+def test_probes_correct_the_frictions_and_not_the_goals():
+    """Under a population prior, probes move a belief's corrections, while its slick
+    and so the goals it trains for stay the day's, in the real belief and in dreams."""
+    # pylint: disable=import-outside-toplevel
+    from able.approaches import FrictionRolloutSource, _friction_model
+
+    domain = make_friction_calendar_domain(
+        1,
+        prior="population",
+        weather=True,
+        calendar="cleaning_week",
+        goal_shift=0.5,
+        routines="friction_calendar_moving_routines.json",
+    )
+    try:
+        tasks = domain.task_distribution
+        robot = make_friction_calendar_current_belief_robot(domain, Budget())
+        rng, two = np.random.default_rng(0), Budget(max_iterations=2)
+        for day in range(4):
+            if day > 0:
+                domain.real_env.start_day(rng)
+                tasks.start_day(rng)
+                robot.predict_belief(domain.predict_belief)
+            source = FrictionRolloutSource(tasks, _friction_model(domain), two, 3)
+            for _ in range(3):
+                dream = source.draw_day(1, robot.belief, None, rng)
+                slick = tasks.get_midpoint(dream.belief)[:3]
+                schedule = tasks.known_slick(day + dream.days_ahead)
+                assert np.all(slick >= schedule - 1e-6)
+                assert np.allclose(np.round(slick * 10), slick * 10, atol=1e-5)
+            data = robot.gather_information(domain.real_env, two, rng)
+            robot.update_belief_from_queries(data)
+            midpoint = tasks.get_midpoint(robot.belief)
+            assert np.allclose(midpoint[:3], tasks.true_slick(day), atol=1e-6)
+            for e, task in enumerate(tasks.get_tasks()):
+                assert np.allclose(tasks.get_task(e, midpoint).goal, task.goal)
+        assert np.abs(midpoint[3:]).max() > 0.01
+    finally:
+        domain.env_model.close()
+
+
+def test_stored_plans_belong_to_their_beliefs(tmp_path):
+    """Two beliefs about the same day type with other frictions never share a stored
+    training plan."""
+    domain = make_friction_calendar_domain(1)
+    try:
+        planner, tasks = _make_friction_calendar_planner(
+            domain, 0.1, 200, 0, str(tmp_path)
+        )
+        belief, task = domain.initial_belief, tasks.get_tasks()[0]
+        training = planner.get_training_params(planner.get_default_params())
+        for b in (belief, belief.scaled(np.linspace(0.97, 1.03, 8)), belief):
+            try:
+                planner.plan(task, b, training, Budget(), np.random.default_rng(0))
+            except PlanningFailure:
+                pass
+        assert len(list(tmp_path.glob("routine0/plan_*.json"))) == 2
+    finally:
+        domain.env_model.close()

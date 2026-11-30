@@ -75,13 +75,18 @@ class ParticleBelief(Belief[NDArray[np.float64]]):
     def scaled(self, factors: ArrayLike) -> "ParticleBelief":
         """The belief with every particle's parameters multiplied by factors (one
         per parameter), within the same bounds."""
+        factors = np.asarray(factors, dtype=np.float64)
+        return self._with(np.asarray(self._particles * factors), self._seed)
+
+    def _with(self, particles: NDArray[np.float64], seed: int) -> "ParticleBelief":
+        """This belief with other particles and another seed."""
         return ParticleBelief(
-            self._particles * np.asarray(factors, dtype=np.float64),
+            particles,
             self._low,
             self._high,
             self._bandwidth,
             self._min_jitter,
-            self._seed,
+            seed,
             self._independent,
         )
 
@@ -120,15 +125,7 @@ class ParticleBelief(Belief[NDArray[np.float64]]):
         noise = rng.normal(0.0, 1.0, old.shape) * scale
         new = self._particles.copy()
         new[:, cols] = np.clip(old[index] + noise, low, high)
-        return ParticleBelief(
-            new,
-            self._low,
-            self._high,
-            self._bandwidth,
-            self._min_jitter,
-            self._seed + 1,
-            self._independent,
-        )
+        return self._with(new, self._seed + 1)
 
     def reweight(
         self,

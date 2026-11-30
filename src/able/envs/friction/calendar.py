@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from able.belief_updaters.friction import FrictionBeliefUpdater
 from able.beliefs.base import Belief
@@ -192,11 +192,50 @@ class WeatherQuery:
     """Looking outside in the morning to see how much it rained."""
 
 
+class SlickBelief(ParticleBelief):
+    """A belief about the floor frictions of a day whose slick is known. Evidence
+    changes the frictions and not the slick, which comes from the schedule and the
+    look outside."""
+
+    def __init__(
+        self, particles: ArrayLike, *args: Any, slick: ArrayLike, **kwargs: Any
+    ) -> None:
+        super().__init__(particles, *args, **kwargs)
+        self._slick = np.array(slick, dtype=np.float64).round(9)
+
+    @property
+    def slick(self) -> NDArray[np.float64]:
+        """Each zone's slick on the belief's day."""
+        return self._slick
+
+    def with_slick(self, slick: ArrayLike) -> "SlickBelief":
+        """The belief with the same frictions on a day with another slick."""
+        return self._make(self._particles, self._seed, slick)
+
+    def _with(self, particles: NDArray[np.float64], seed: int) -> "SlickBelief":
+        return self._make(particles, seed, self._slick)
+
+    def _make(
+        self, particles: NDArray[np.float64], seed: int, slick: ArrayLike
+    ) -> "SlickBelief":
+        return SlickBelief(
+            particles,
+            self._low,
+            self._high,
+            self._bandwidth,
+            self._min_jitter,
+            seed,
+            self._independent,
+            slick=slick,
+        )
+
+
 class FrictionCalendarTaskDistribution(ExerciseTaskDistribution):
     """The site's routine on a calendar of polish, whose tasks are one per routine
-    task under today's slick. Beliefs are ParticleBeliefs over today's floor
-    frictions, and a midpoint is each zone's believed slick: how far the mean log
-    friction of its floors lies below their base, as the robot first believed it."""
+    task under today's slick. Beliefs are SlickBeliefs over today's floor frictions.
+    A midpoint is each zone's slick, which sets the goals, followed by each zone's
+    correction: how far the mean log friction of its floors lies below what the
+    robot first believed of a day with that slick."""
 
     def __init__(
         self,
@@ -275,10 +314,13 @@ class FrictionCalendarTaskDistribution(ExerciseTaskDistribution):
         return float(np.abs(a - b).sum())
 
     def get_midpoint(self, belief: Belief[Any]) -> NDArray[np.float64]:
-        return np.asarray(self._reference - self._zone_log_means(belief))
+        assert isinstance(belief, SlickBelief), "Need a SlickBelief"
+        total = self._reference - self._zone_log_means(belief)
+        correction = np.round(total - belief.slick, 9) + 0.0
+        return np.concatenate([belief.slick, correction])
 
     def get_task(self, exercise: int, midpoint: NDArray[np.float64]) -> FrictionTask:
-        return self._make_task(exercise, midpoint)
+        return self._make_task(exercise, midpoint[: self._num_zones])
 
     def start_day(self, rng: np.random.Generator) -> None:
         del rng  # unused because the calendar is fixed
@@ -289,8 +331,10 @@ class FrictionCalendarTaskDistribution(ExerciseTaskDistribution):
         self, belief: Belief[Any], change: NDArray[np.float64]
     ) -> ParticleBelief:
         """The belief after each zone's slick grows by a change."""
-        assert isinstance(belief, ParticleBelief), "Need a ParticleBelief"
-        return belief.scaled(np.exp(-change[self._zones]))
+        assert isinstance(belief, SlickBelief), "Need a SlickBelief"
+        shifted = belief.scaled(np.exp(-change[self._zones]))
+        assert isinstance(shifted, SlickBelief)
+        return shifted.with_slick(belief.slick + change)
 
     def known_slick(self, day: int) -> NDArray[np.float64]:
         """Each zone's slick on a day, as the robot knows it today: the calendar's,
@@ -320,6 +364,20 @@ class FrictionCalendarTaskDistribution(ExerciseTaskDistribution):
         )
         return self._weather.slick(schedule, level)
 
+    @property
+    def believed(self) -> NDArray[np.float64]:
+        """Each zone's slick that the robot's belief is for now."""
+        return np.asarray(self._believed)
+
+    def dream_slick(self, days_ahead: int) -> NDArray[np.float64]:
+        """Each zone's slick on the day days_ahead from now as the robot knows it,
+        with rain drawn from that day's forecast."""
+        return self._rain(self._day + days_ahead, likely=False)
+
+    def shift(self, belief: Belief[Any], change: NDArray[np.float64]) -> ParticleBelief:
+        """The belief after each zone's slick grows by change."""
+        return self._shift_belief(belief, change)
+
     def forecast(self, belief: Belief[Any], days_ahead: int) -> ParticleBelief:
         """The belief on a day days_ahead from now, under rain drawn from that day's
         forecast; today's rain is unknown until the robot looks outside."""
@@ -344,10 +402,13 @@ class FrictionCalendarTaskDistribution(ExerciseTaskDistribution):
 
     def reveal_weather(self, belief: Belief[Any]) -> ParticleBelief:
         """The belief after looking outside: today's rain is known."""
-        today = self.true_slick(self._day)
-        shifted = self._shift_belief(belief, today - self._believed)
-        self._believed = today
+        shifted = self.with_weather(belief)
+        self._believed = self.true_slick(self._day)
         return shifted
+
+    def with_weather(self, belief: Belief[Any]) -> ParticleBelief:
+        """What reveal_weather() would return, without the robot learning it."""
+        return self._shift_belief(belief, self.true_slick(self._day) - self._believed)
 
 
 CLEANING_WEEK = "cleaning_week"
@@ -442,6 +503,30 @@ class _FrictionCalendarDrift:
         return np.asarray(frictions * np.exp(-change[self._zones]))
 
 
+def population_prior(
+    routines: str,
+    zones: NDArray[np.int64],
+    slick: NDArray[np.float64],
+    num_particles: int,
+    rng: np.random.Generator,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """The frictions of the average routine under the slick, and particle noise in
+    log friction: each floor's base friction varies as it does across the
+    routines in the file."""
+    path = ROUTINES_PATH.with_name(routines)
+    logs = np.log(
+        np.array(
+            [
+                r.base
+                for r in map(FrictionRoutine.from_json, _load_routines(path).values())
+            ]
+        )
+    )
+    mean, std = logs.mean(axis=0), logs.std(axis=0)
+    noise = rng.normal(0.0, 1.0, size=(num_particles, len(mean))) * std
+    return np.exp(mean) * np.exp(-np.asarray(slick)[zones]), noise
+
+
 def make_friction_calendar_domain(
     seed: int,
     calendar: str = "uneven",
@@ -467,6 +552,7 @@ def make_friction_calendar_domain(
     rain_zones: int = 1,
     damp_slick: float = 0.0,
     damp_chances: tuple[float, float, float] = (0.4, 0.2, 0.4),
+    prior: str = "survey",
 ) -> FrictionDomain:
     """Routine number seed from the routines file next to this module (see
     ROUTINES_PATH) on threeroutes with 8 floors, and a random calendar of the kind:
@@ -531,13 +617,19 @@ def make_friction_calendar_domain(
     frictions = get_frictions(routine.base, zones, days.get(0))
     # From its own stream, so that a day's belief is the same on every calendar.
     noise_rng = np.random.default_rng([seed, 12])
+    assert prior in ("survey", "population"), "prior is survey or population"
     noise = noise_rng.normal(0.0, survey_stddev, size=(num_particles, len(frictions)))
     low, high = BELIEF_BOUNDS
-    belief = ParticleBelief(
-        frictions * np.exp(noise),
+    if prior == "population":
+        frictions, noise = population_prior(
+            routines, zones, days.get(0), num_particles, noise_rng
+        )
+    belief = SlickBelief(
+        np.clip(frictions * np.exp(noise), low, high),
         np.full(len(frictions), low),
         np.full(len(frictions), high),
         seed=int(noise_rng.integers(2**31)),
+        slick=days.get(0),
     )
     real_env = SimulatedEnvironment(
         model,
@@ -565,8 +657,12 @@ def make_friction_calendar_domain(
     )
 
 
-class WeatherGatherer(InformationGatherer[NDArray[np.float64], WeatherQuery, None]):
-    """Looks outside each morning, which costs nothing and needs no budget."""
+class WeatherGatherer(InformationGatherer[NDArray[np.float64], Any, Any]):
+    """Looks outside each morning, which costs nothing and needs no budget, and
+    then asks the probe gatherer's queries within the budget, if there is one."""
+
+    def __init__(self, probe: InformationGatherer[Any, Any, Any] | None = None) -> None:
+        self._probe = probe
 
     def gather(
         self,
@@ -574,9 +670,25 @@ class WeatherGatherer(InformationGatherer[NDArray[np.float64], WeatherQuery, Non
         env: Any,
         budget: Budget,
         rng: np.random.Generator,
-    ) -> list[QueryResponse[WeatherQuery, None]]:
-        del belief, env, budget, rng  # unused because looking outside always works
-        return [QueryResponse(WeatherQuery(), None)]
+    ) -> list[QueryResponse[Any, Any]]:
+        data: list[QueryResponse[Any, Any]] = [QueryResponse(WeatherQuery(), None)]
+        if self._probe is not None and (budget.max_iterations or 0) > 0:
+            belief = self._probe_belief(belief, data)
+            data += self._probe.gather(belief, env, budget, rng)
+        return data
+
+    def _probe_belief(
+        self,
+        belief: Belief[NDArray[np.float64]],
+        data: list[QueryResponse[Any, Any]],
+    ) -> Belief[NDArray[np.float64]]:
+        """The belief the probes choose from: after the look outside, if the probe
+        gatherer's updater knows the weather."""
+        del data  # unused because the look outside always comes first
+        updater = getattr(self._probe, "_belief_updater", None)
+        if isinstance(updater, CalendarFrictionBeliefUpdater):
+            return updater.with_weather(belief)
+        return belief
 
 
 class CalendarFrictionBeliefUpdater(FrictionBeliefUpdater):
@@ -588,6 +700,12 @@ class CalendarFrictionBeliefUpdater(FrictionBeliefUpdater):
     ) -> None:
         super().__init__(world)
         self._tasks = tasks
+
+    def with_weather(
+        self, belief: Belief[NDArray[np.float64]]
+    ) -> Belief[NDArray[np.float64]]:
+        """The belief once today's rain is known, without learning it yet."""
+        return self._tasks.with_weather(belief)
 
     def update_from_queries(
         self,

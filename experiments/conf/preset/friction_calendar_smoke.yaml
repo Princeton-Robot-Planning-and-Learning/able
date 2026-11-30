@@ -1,0 +1,30 @@
+# @package _global_
+# The settings of the 2026-11-29 smoke run, on top of env=friction_calendar:
+#   ./experiments/run_comparison.sh env=friction_calendar +preset=friction_calendar_smoke
+# That run had 0, 1 and 2 probes a day (budgets.information_gathering).
+env:
+  domain:
+    calendar: cleaning_week
+    weather: true
+    rain_zones: 2
+    prior: population
+    goal_radius: 0.1
+    goal_shift: 0.5
+    routines: friction_calendar_moving_routines.json
+budgets:
+  sleep:
+    max_iterations: 4
+  information_gathering:
+    max_iterations: 1
+num_cycles: 28
+lookahead: 4
+task_credit: true
+day_bonus: 3.0
+# Each task's chance by grid steps to its nearest plan, measured on the drifting week
+# with routines 0 to 3, which are also the routines of seeds 0 to 3.
+tier_values: [0.995, 0.82, 0.49, 0.24, 0.24, 0.24, 0.14]
+finish: true
+plan_model: kernel
+repair_sims: 20
+repair_max_searches: 2
+awake_budget: 2600
