@@ -2,8 +2,8 @@ _target_: able.approaches.make_limb_calendar_allocation_robot
 # Days looked ahead, starting with the day right after the sleep.
 horizon: ${lookahead}
 # Chance that a day goes well once every exercise has a plan within r steps of key
-# resolution of the day's limits, for r = 1, 2, ..., as measured on two other people.
-tier_values: [1.0, 0.56]
+# resolution of the day's limits, for r = 1, 2, ... (see env/limb_calendar.yaml).
+tier_values: ${tier_values}
 # Whether a day counts per exercise, with tier_values as each exercise's chances,
 # and the bonus for a whole day, times its tier value.
 task_credit: ${task_credit}
