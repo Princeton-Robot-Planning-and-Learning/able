@@ -1,0 +1,27 @@
+# @package _global_
+# The limb calendar with a person the robot has to learn: it starts from the average
+# person's range of motion, asks the person one query a day, and dreams of each coming
+# day's queries. The allocation rules credit a day per exercise, plus a bonus for a
+# whole day, with tier values measured by experiments/limb_calendar/probe_replay.py.
+# Sweeps compare 1 query a day with none, so run both:
+#   budgets.information_gathering.max_iterations=0,1 (with -m)
+# The rest is as in limb_calendar. The smoke run of 2026-11-29 (see the limb_calendar
+# PRs) used these settings for 10 days.
+# The approaches are in env_approach/limb_calendar_uncertain.
+defaults:
+  - limb_calendar
+  - _self_
+env:
+  domain:
+    # Staggered calendars, as in the rerun of #242.
+    max_offset: 11
+    prior: population
+budgets:
+  information_gathering:
+    max_iterations: 1
+  # The smallest budget at which scratch, with no stored plans, reaches some goals.
+  planning:
+    max_iterations: 128
+tier_values: [1.0, 0.96, 0.74, 0.35]
+task_credit: true
+day_bonus: 1.0

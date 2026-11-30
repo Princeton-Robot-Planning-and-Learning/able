@@ -1628,6 +1628,8 @@ def make_limb_calendar_allocation_robot(
     training_iterations: int = 1000,
     horizon: int = 7,
     tier_values: tuple[float, ...] = (1.0, 0.56),
+    task_credit: bool = False,
+    day_bonus: float = 0.0,
     day_type_steps: int = 1,
     dreams_per_unit: int = 16,
     key_resolution: float = 0.03,
@@ -1639,7 +1641,8 @@ def make_limb_calendar_allocation_robot(
     coming days by an allocation rule, planning the next horizon nights together
     (see make_calendar_allocation_robot()). A day type is a bin of day_type_steps
     steps in each limit. The coming days' beliefs are dreams, each a rollout of the
-    days up to it."""
+    days up to it. With task_credit, a day counts per exercise, plus day_bonus once
+    whole (see HorizonModel), and tier_values are each exercise's chances."""
     del execution_budget, planning_budget, recorder  # unused
     tasks = domain.task_distribution
     assert isinstance(tasks, LimbCalendarTaskDistribution)
@@ -1662,6 +1665,8 @@ def make_limb_calendar_allocation_robot(
         ),
         between=average,
         independent_transfer=make_bin_transfer(day_type_steps),
+        task_credit=task_credit,
+        day_bonus=day_bonus,
     )
     return _make_limb_calendar_learning_robot(
         domain,
