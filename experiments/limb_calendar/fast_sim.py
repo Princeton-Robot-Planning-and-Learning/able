@@ -63,6 +63,7 @@ def make_robot(name, domain, args, queries, seed):
         tier_values=tuple(args.tiers) if credit else tuple(args.whole_tiers),
         task_credit=credit,
         day_bonus=beta,
+        dreams_per_unit=args.dreams,
         seed=seed,
     )
 
@@ -145,6 +146,7 @@ def main() -> None:
     parser.add_argument("--success", type=float, nargs="+", required=True)
     parser.add_argument("--tiers", type=float, nargs="+", required=True)
     parser.add_argument("--whole_tiers", type=float, nargs="+", default=[1.0, 0.56])
+    parser.add_argument("--dreams", type=int, default=16)
     parser.add_argument("--noise", type=float, default=0.05)
     parser.add_argument("--jumps", type=int, default=0)
     parser.add_argument("--days", type=int, default=10)
