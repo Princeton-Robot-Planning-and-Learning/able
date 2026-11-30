@@ -128,3 +128,42 @@ def test_other_calendars_and_offsets():
     assert any(
         np.array_equal(shifted, longer[offset : offset + 20]) for offset in range(12)
     )
+
+
+def test_query_noise_sets_where_the_person_stops(request):
+    """query_noise is the spread of how far short of their limit the person stops,
+    and the robot's updater uses the same spread."""
+    domain, _, _ = _get_parts(query_noise=0.02)
+    request.addfinalizer(domain.env_model.close)
+    assert domain.env_model.query_model.noise_stddev == 0.02
+
+
+def test_hidden_jumps_leave_the_calendar_and_widen_the_belief(request):
+    """Jumps move the truth off the known calendar, and the robot's belief widens by
+    the jumps' spread a day."""
+    domain, tasks, env = _get_parts(drift_step=0.03, drift_prob=1.0, num_days=10)
+    request.addfinalizer(domain.env_model.close)
+    belief = domain.initial_belief
+    rng = np.random.default_rng(0)
+    env.start_day(rng)
+    tasks.start_day(rng)
+    moved = domain.predict_belief(belief)
+    magnitudes = tasks._magnitudes  # pylint: disable=protected-access
+    off = np.abs(env.hidden_params - moved.mean) * magnitudes
+    # A jump past the stiffness range is clipped to it.
+    assert np.all(np.isclose(off, 0.03) | np.isclose(off, 0.0)) and off.max() > 0.02
+    widened = np.sqrt(belief.stddev**2 + (0.03 / magnitudes) ** 2)
+    assert np.allclose(moved.stddev, widened)
+
+
+def test_population_prior_is_the_same_for_everyone(request):
+    """The population prior's spread is the same for each person, and it is not
+    centred on them."""
+    parts = [_get_parts(seed, prior="population") for seed in (1, 3)]
+    for domain, _, _ in parts:
+        request.addfinalizer(domain.env_model.close)
+    beliefs = [domain.initial_belief for domain, _, _ in parts]
+    assert np.allclose(beliefs[0].stddev, beliefs[1].stddev)
+    assert np.all(beliefs[0].stddev > 0.01)
+    for (_, _, env), belief in zip(parts, beliefs):
+        assert not np.allclose(belief.mean, env.hidden_params, atol=1e-3)

@@ -33,7 +33,7 @@ from able.envs.calendar import (
 )
 from able.envs.limb.human import LimbVariant, get_variant
 from able.envs.limb.model import LimbModel, LimbState, LimbTask
-from able.envs.limb.query import LimbQuery, QueryOutcome
+from able.envs.limb.query import LimbQuery, QueryModel, QueryOutcome
 from able.envs.limb.sim import CoupledState, GraspFrame
 from able.envs.simulated import SimulatedEnvironment
 
@@ -150,10 +150,14 @@ class LimbCalendarTaskDistribution(ExerciseTaskDistribution):
         person: LimbPerson,
         calendar: StiffnessCalendar,
         get_true_scales: Callable[[], NDArray[np.float64]],
+        drift_stddev: float = 0.0,
     ) -> None:
         self._model = model
         self._person = person
         self._calendar = calendar
+        # How far, as a standard deviation (rad), each motion's stiffness may move
+        # off the calendar in a day without the robot being told.
+        self._drift_stddev = drift_stddev
         self._get_true_scales = get_true_scales
         self._day = 0
         self._variant: LimbVariant = model.variant
@@ -239,14 +243,16 @@ class LimbCalendarTaskDistribution(ExerciseTaskDistribution):
         super().__init__(self._make_tasks(self._get_true_scales()))
 
     def _shift_belief(
-        self, belief: Belief[Any], change: NDArray[np.float64]
+        self, belief: Belief[Any], change: NDArray[np.float64], days: int
     ) -> RangeOfMotionBelief:
-        """The belief after every limit moves inward by a change (rad)."""
+        """The belief after every limit moves inward by a change (rad), widened by
+        days of drift off the calendar."""
         assert isinstance(belief, RangeOfMotionBelief), "Need a RangeOfMotionBelief"
         delta = change / self._magnitudes
+        widening = days * (self._drift_stddev / self._magnitudes) ** 2
         return RangeOfMotionBelief(
             mean=belief.mean - delta,
-            stddev=belief.stddev,
+            stddev=np.sqrt(belief.stddev**2 + widening),
             low=belief.low - delta,
             high=belief.high - delta,
             floor=belief.floor - delta,
@@ -256,13 +262,13 @@ class LimbCalendarTaskDistribution(ExerciseTaskDistribution):
         change = self._calendar.get(self._day + days_ahead) - self._calendar.get(
             self._day
         )
-        return self._shift_belief(belief, change)
+        return self._shift_belief(belief, change, days_ahead)
 
     def predict_today(self, belief: Belief[Any]) -> RangeOfMotionBelief:
         """What a belief about yesterday's range of motion becomes today."""
         assert self._day > 0, "The first day has no yesterday"
         change = self._calendar.get(self._day) - self._calendar.get(self._day - 1)
-        return self._shift_belief(belief, change)
+        return self._shift_belief(belief, change, 1)
 
 
 class _LimbCalendarDrift:
@@ -285,6 +291,28 @@ class _LimbCalendarDrift:
         return np.asarray(scales - change / self._magnitudes)
 
 
+def _wander(
+    calendar: StiffnessCalendar,
+    step: float,
+    prob: float,
+    max_stiffness: float,
+    rng: np.random.Generator,
+) -> StiffnessCalendar:
+    """The calendar with each motion wandering off it from day 1 on: each day it
+    moves by step up or down with probability prob, and stays there, within the
+    range."""
+    stiffness = calendar.stiffness
+    off = np.zeros(stiffness.shape[1])
+    days = [stiffness[0]]
+    for known in stiffness[1:]:
+        moves = rng.random(len(off)) < prob
+        off = off + moves * step * rng.choice([-1.0, 1.0], size=len(off))
+        true = np.clip(known + off, 0.0, max_stiffness)
+        off = true - known
+        days.append(true)
+    return StiffnessCalendar(np.array(days))
+
+
 def make_limb_calendar_domain(
     seed: int,
     calendar: str = "uneven",
@@ -297,6 +325,10 @@ def make_limb_calendar_domain(
     people_path: Path = PEOPLE_PATH,
     calendar_seed: int = 0,
     max_offset: int = 0,
+    drift_step: float = 0.0,
+    drift_prob: float = 0.0,
+    prior: str = "survey",
+    query_noise: float = 0.05,
 ) -> LimbCalendarDomain:
     """Person number seed (see PEOPLE_PATH) with a random calendar of the kind.
 
@@ -309,11 +341,29 @@ def make_limb_calendar_domain(
     original one). With max_offset, the person starts the calendar a random number
     of days from 0 to max_offset into it, so that people's regimes start on
     different days.
+
+    With drift_prob, the person's stiffness also wanders off the calendar without
+    the robot being told: each day, each motion moves by drift_step (rad) up or
+    down with probability drift_prob, and stays there, within the stiffness range.
+    The robot knows how much it may wander, so its belief widens each day.
+
+    The robot's first belief is a "survey" of the person, centred on their true range
+    of motion to within survey_stddev, or a "population" prior: every person's
+    loosest range, averaged over the people in people_path, with their spread as its
+    standard deviation, moved by the calendar's first day like the person's own.
+
+    In a query, the person stops short of their limit by a distance whose standard
+    deviation is query_noise (rad).
     """
+    assert prior in ("survey", "population"), "prior is survey or population"
     person = load_person(seed, people_path)
     rng = np.random.default_rng([seed, 7] + ([calendar_seed] if calendar_seed else []))
     variant = get_variant(person.variant)
-    model = LimbModel(variant, horizon=horizon)
+    model = LimbModel(
+        variant,
+        horizon=horizon,
+        query_model=QueryModel(short_fall_stddev=query_noise),
+    )
     num_motions = len(variant.active_motions)
     days = sample_calendar(
         calendar, num_days + max_offset, step, max_stiffness, rng, num_motions, grid
@@ -322,20 +372,38 @@ def make_limb_calendar_domain(
         offset_rng = np.random.default_rng([seed, 11, calendar_seed])
         offset = int(offset_rng.integers(0, max_offset + 1))
         days = StiffnessCalendar(days.stiffness[offset : offset + num_days])
+    true_days = days
+    if drift_prob > 0.0:
+        true_days = _wander(
+            days,
+            drift_step,
+            drift_prob,
+            max_stiffness,
+            np.random.default_rng([seed, 13, calendar_seed]),
+        )
     scales = person.loosest - days.get(0) / variant.default_magnitudes
     real_env = SimulatedEnvironment(
         model,
         scales,
         rng,
-        drift=_LimbCalendarDrift(days, variant.default_magnitudes),
+        drift=_LimbCalendarDrift(true_days, variant.default_magnitudes),
     )
     tasks = LimbCalendarTaskDistribution(
-        model, person, days, lambda: real_env.hidden_params
+        model,
+        person,
+        days,
+        lambda: real_env.hidden_params,
+        drift_stddev=drift_step * np.sqrt(drift_prob),
     )
+    mean, stddev = scales, np.full(num_motions, survey_stddev)
+    if prior == "population":
+        loosest = np.array([p["loosest"] for p in _load_people(people_path).values()])
+        mean = loosest.mean(axis=0) - days.get(0) / variant.default_magnitudes
+        stddev = loosest.std(axis=0)
     # Wide bounds, so that the truncation plays no part.
     belief = RangeOfMotionBelief.from_prior(
-        scales,
-        survey_stddev,
+        mean,
+        stddev,
         np.full(num_motions, 0.3),
         np.full(num_motions, 1.5),
         num_motions,
