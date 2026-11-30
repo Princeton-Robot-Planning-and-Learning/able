@@ -11,10 +11,12 @@ from able.learners.horizon import (
     HorizonSource,
     LookaheadSource,
     NightsProblem,
+    RolloutHorizonSource,
     Tier,
     allocate_nights,
     allocate_one_unit_at_a_time,
 )
+from able.structs import Budget
 
 
 def _make_belief(place: float) -> IntervalBelief:
@@ -60,6 +62,63 @@ def test_horizon_source_draws_coming_days():
     assert {d.days_ahead for d in dreams} == {0, 1, 2}
     for d in dreams:
         assert np.allclose(d.belief.intervals, [[d.days_ahead, d.days_ahead]])
+
+
+class _Days:
+    """Every day moves beliefs and the truth up by one."""
+
+    def advance(self, belief, start, end):
+        """The belief moved up by the days between."""
+        return _shift(belief, end - start)
+
+    def advance_truth(self, hidden_params, start, end, rng):
+        """The truth moved up by the days between."""
+        del rng
+        return hidden_params + (end - start)
+
+
+class _AskTruth:
+    """Answers each day's single query with the truth, recording the days asked."""
+
+    def __init__(self):
+        self.asked = []
+
+    def gather(self, belief, env, budget, rng):
+        """One query, answered with the imagined truth."""
+        del belief, budget, rng
+        self.asked.append(float(env.hidden_params[0]))
+        return [env.hidden_params]
+
+
+class _BelieveAnswers:
+    """Believes the last answer exactly."""
+
+    def update_from_queries(self, belief, data):
+        """A point belief at the last answer."""
+        return IntervalBelief(np.column_stack([data[-1], data[-1]])) if data else belief
+
+
+def test_rollout_source_asks_every_day_up_to_the_dream():
+    """A dream for a day k days ahead asks the imagined truth on each of the k + 1
+    days from today, and without a gathering budget it is the forecast."""
+    gatherer = _AskTruth()
+    source = RolloutHorizonSource(
+        _Days(), None, gatherer, _BelieveAnswers(), Budget(max_iterations=1), 3
+    )
+    rng = np.random.default_rng(0)
+    belief = IntervalBelief([[0.0, 1.0]])
+    for i in range(20):
+        gatherer.asked = []
+        dream = source.draw_day(i, belief, None, rng)
+        truth = gatherer.asked[0]
+        assert len(gatherer.asked) == dream.days_ahead + 1
+        assert np.allclose(gatherer.asked, truth + np.arange(dream.days_ahead + 1))
+        assert np.allclose(dream.belief.intervals, truth + dream.days_ahead)
+    silent = RolloutHorizonSource(
+        _Days(), None, _AskTruth(), _BelieveAnswers(), Budget(max_iterations=0), 3
+    )
+    dream = silent.draw_day(1, belief, None, rng)
+    assert np.allclose(dream.belief.intervals, belief.intervals + dream.days_ahead)
 
 
 def _make_problem(kernel, weights, run_length, prior=None):

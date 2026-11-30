@@ -88,6 +88,7 @@ from able.learners.horizon import (
     HorizonModel,
     HorizonSource,
     LookaheadSource,
+    RolloutHorizonSource,
     Tier,
     Transfer,
 )
@@ -1478,6 +1479,21 @@ def _make_limb_calendar_gathering(
     return updater, PushToLimitGatherer(env_model.variant, updater)
 
 
+def _make_limb_calendar_dreams(
+    domain: LimbCalendarDomain,
+    tasks: LimbCalendarTaskDistribution,
+    gathering_budget: Budget,
+    horizon: int,
+) -> RolloutHorizonSource:
+    """Dreams of the next horizon days, each a rollout of the days up to it in which
+    the imagined person drifts as the real one does and answers the robot's
+    queries."""
+    updater, gatherer = _make_limb_calendar_gathering(domain)
+    return RolloutHorizonSource(
+        tasks, domain.env_model, gatherer, updater, gathering_budget, horizon
+    )
+
+
 def make_limb_calendar_scratch_robot(
     domain: LimbCalendarDomain,
     key_resolution: float = 0.03,
@@ -1556,12 +1572,14 @@ def make_limb_calendar_dreaming_robot(
     seed: int = 0,
     recorder: CycleRecorder[LimbState, LimbTask, ArmArray] | None = None,
 ) -> LimbRobot:
-    """A robot for the limb calendar that trains under the beliefs it forecasts for
-    the next horizon days, each equally often."""
-    del gathering_budget, execution_budget, planning_budget, recorder  # unused
+    """A robot for the limb calendar that trains under its dreams of the next
+    horizon days, each equally often."""
+    del execution_budget, planning_budget, recorder  # unused
     return _make_limb_calendar_learning_robot(
         domain,
-        lambda dreamer, tasks: HorizonSource(dreamer, tasks.forecast, horizon),
+        lambda _, tasks: _make_limb_calendar_dreams(
+            domain, tasks, gathering_budget, horizon
+        ),
         training_iterations,
         key_resolution,
         confidence,
@@ -1583,13 +1601,13 @@ def make_limb_calendar_belief_coverage_robot(
     recorder: CycleRecorder[LimbState, LimbTask, ArmArray] | None = None,
 ) -> LimbRobot:
     """A robot for the limb calendar that trains under the farthest of
-    num_candidates forecasts of the next horizon days from the beliefs it has
+    num_candidates dreams of the next horizon days from the beliefs it has
     trained under, by the day's limits."""
-    del gathering_budget, execution_budget, planning_budget, recorder  # unused
+    del execution_budget, planning_budget, recorder  # unused
     return _make_limb_calendar_learning_robot(
         domain,
-        lambda dreamer, tasks: BeliefCoverageSource(
-            HorizonSource(dreamer, tasks.forecast, horizon),
+        lambda _, tasks: BeliefCoverageSource(
+            _make_limb_calendar_dreams(domain, tasks, gathering_budget, horizon),
             make_calendar_limb_features(tasks, key_resolution),
             num_candidates,
         ),
@@ -1620,8 +1638,9 @@ def make_limb_calendar_allocation_robot(
     """A robot for the limb calendar that splits each sleep's num_units among the
     coming days by an allocation rule, planning the next horizon nights together
     (see make_calendar_allocation_robot()). A day type is a bin of day_type_steps
-    steps in each limit."""
-    del gathering_budget, execution_budget, planning_budget, recorder  # unused
+    steps in each limit. The coming days' beliefs are dreams, each a rollout of the
+    days up to it."""
+    del execution_budget, planning_budget, recorder  # unused
     tasks = domain.task_distribution
     assert isinstance(tasks, LimbCalendarTaskDistribution)
 
@@ -1646,8 +1665,10 @@ def make_limb_calendar_allocation_robot(
     )
     return _make_limb_calendar_learning_robot(
         domain,
-        lambda dreamer, calendar_tasks: HorizonAllocationSource(
-            HorizonSource(dreamer, calendar_tasks.forecast, horizon),
+        lambda _, calendar_tasks: HorizonAllocationSource(
+            _make_limb_calendar_dreams(
+                domain, calendar_tasks, gathering_budget, horizon
+            ),
             model,
             rule,
             num_units,
