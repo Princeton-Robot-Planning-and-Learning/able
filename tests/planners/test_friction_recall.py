@@ -261,3 +261,48 @@ def test_aim_keeps_a_push_that_already_stops_where_planned(domain):
         assert PuckWorld.num_slides - before <= len(planner.pomdp.stances) + 1
         return
     pytest.fail("No feasible push to test")
+
+
+def test_population_prior_spreads_like_the_routines():
+    """A population prior is centered on the average routine and spreads about as
+    much as the routines' base frictions do."""
+    survey = make_friction_calendar_domain(1)
+    population = make_friction_calendar_domain(1, prior="population")
+    try:
+        spread = np.log(population.initial_belief.particles).std(axis=0)
+        assert (
+            spread.mean()
+            > 5 * np.log(survey.initial_belief.particles).std(axis=0).mean()
+        )
+    finally:
+        survey.env_model.close()
+        population.env_model.close()
+
+
+def test_rollout_dreams_probe_the_imagined_truth():
+    """Dreams with probes move away from the plain forecast, and without probes a
+    dream is the forecast of its day."""
+    # pylint: disable=import-outside-toplevel
+    from able.approaches import FrictionRolloutSource, _friction_model
+
+    domain = make_friction_calendar_domain(1, prior="population", weather=True)
+    try:
+        tasks, belief = domain.task_distribution, domain.initial_belief
+        rng = np.random.default_rng(0)
+        plain = FrictionRolloutSource(tasks, _friction_model(domain), Budget(), 3)
+        dream = plain.draw_day(1, belief, None, rng)
+        assert 0 <= dream.days_ahead < 3
+        assert np.allclose(
+            np.log(dream.belief.particles).std(0), np.log(belief.particles).std(0)
+        )
+        probing = FrictionRolloutSource(
+            tasks, _friction_model(domain), Budget(max_iterations=2), 3
+        )
+        dreams = [probing.draw_day(1, belief, None, rng) for _ in range(3)]
+        assert all(
+            np.log(d.belief.particles).std(0).mean()
+            < np.log(belief.particles).std(0).mean()
+            for d in dreams
+        )
+    finally:
+        domain.env_model.close()

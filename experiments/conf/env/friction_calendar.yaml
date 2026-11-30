@@ -27,6 +27,9 @@ env:
     # mopping, with these chances of levels 0, 1 and 2; 0 for no mopping.
     damp_slick: 0.0
     damp_chances: [0.4, 0.2, 0.4]
+    # survey (today's frictions within survey_stddev) or population (each floor's
+    # base friction as it varies across the routines).
+    prior: survey
     # How far each zone's slick (log friction) moves per day.
     step: 0.2
     max_slick: 1.0

@@ -37,7 +37,12 @@ from able.envs.friction.sites import (
     make_route_usage,
 )
 from able.envs.friction.tasks import FrictionDomain, make_prior_belief
-from able.envs.friction.world import DEFAULT_FRICTION_PRIOR, Push
+from able.envs.friction.world import (
+    DEFAULT_FRICTION_PRIOR,
+    PuckPhysics,
+    PuckWorld,
+    Push,
+)
 from able.envs.human_reach.model import ReachAction, ReachModel, ReachState, ReachTask
 from able.envs.human_reach.query import ReachQuery, ReachResponse
 from able.envs.human_reach.tasks import ReachDomain
@@ -58,6 +63,7 @@ from able.envs.multi_site import (
     MultiSiteModel,
     SiteRoutineTaskDistribution,
 )
+from able.envs.simulated import SimulatedEnvironment
 from able.envs.two_link_arm import (
     JOINT_LIMIT_PRIOR,
     ArmDomain,
@@ -90,6 +96,7 @@ from able.learners.belief_sources import (
 )
 from able.learners.exercise_focus import ExerciseModelLearner
 from able.learners.horizon import (
+    DayBelief,
     HorizonAllocationSource,
     HorizonModel,
     HorizonSource,
@@ -1729,6 +1736,85 @@ def _make_friction_calendar_planner(
     return planner, tasks
 
 
+def _friction_model(domain: FrictionDomain) -> FrictionModel:
+    """The domain's friction model."""
+    assert isinstance(domain.env_model, FrictionModel), "Need a friction model"
+    return domain.env_model
+
+
+def _probe_world(env_model: FrictionModel) -> PuckWorld:
+    """The world with the observation noise that the probes have."""
+    default = PuckPhysics()
+    physics = dataclasses.replace(
+        env_model.world.physics,
+        speed_noise=default.speed_noise,
+        angle_noise=default.angle_noise,
+        position_obs_noise=default.position_obs_noise,
+        speed_obs_noise=default.speed_obs_noise,
+    )
+    return PuckWorld(env_model.world.puck_map, physics)
+
+
+def _make_friction_calendar_updater(
+    env_model: FrictionModel, tasks: FrictionCalendarTaskDistribution
+) -> tuple[CalendarFrictionBeliefUpdater, WeatherGatherer]:
+    """The belief updater and the gatherer, which looks outside each morning and
+    then probes the floor it is least sure of within the gathering budget."""
+    updater = CalendarFrictionBeliefUpdater(_probe_world(env_model), tasks)
+    return updater, WeatherGatherer(ProbeFloorGatherer(env_model.world, updater))
+
+
+class FrictionRolloutSource(HorizonSource[Any, Any]):
+    """Dreams of the coming days, each a rollout of the days up to it.
+
+    A dream for the day days_ahead from now samples the frictions from the belief
+    and treats them as the truth. Each day from tomorrow on, rain is drawn from the
+    day's forecast and moves both the truth and the belief with the day's schedule,
+    as the morning look outside would, and the robot's probes ask the imagined
+    truth within the gathering budget. The dream is the belief on its day, after
+    that day's probes."""
+
+    def __init__(
+        self,
+        tasks: FrictionCalendarTaskDistribution,
+        env_model: FrictionModel,
+        gathering_budget: Budget,
+        horizon: int,
+    ) -> None:
+        super().__init__(CurrentBeliefSource(), tasks.forecast, horizon)
+        self._tasks = tasks
+        self._env_model = env_model
+        self._budget = gathering_budget
+        updater = FrictionBeliefUpdater(_probe_world(env_model))
+        self._updater = updater
+        self._gatherer = ProbeFloorGatherer(env_model.world, updater)
+
+    def draw_day(
+        self,
+        iteration: int,
+        belief: Belief[Any],
+        params: Any,
+        rng: np.random.Generator,
+    ) -> DayBelief[Any]:
+        del iteration, params  # unused because the dream asks only probes
+        tasks, zones = self._tasks, self._tasks.zones
+        days_ahead = int(rng.integers(self._horizon))
+        truth = np.asarray(belief.sample(rng))
+        dream = belief
+        before = tasks.believed
+        for day in range(days_ahead + 1):
+            slick = tasks.dream_slick(day)
+            change = slick - before
+            before = slick
+            truth = truth * np.exp(-change[zones])
+            dream = tasks.shift(dream, change)
+            if (self._budget.max_iterations or 0) > 0:
+                env = SimulatedEnvironment(self._env_model, truth, rng)
+                data = self._gatherer.gather(dream, env, self._budget, rng)
+                dream = self._updater.update_from_queries(dream, data)
+        return DayBelief(dream, days_ahead)
+
+
 def make_friction_calendar_scratch_robot(
     domain: FrictionDomain,
     key_resolution: float = 0.1,
@@ -1764,8 +1850,7 @@ def make_friction_calendar_scratch_robot(
     return _make_exercise_robot(
         domain,
         planner,
-        CalendarFrictionBeliefUpdater(env_model.world, tasks),
-        WeatherGatherer(),
+        *_make_friction_calendar_updater(env_model, tasks),
         None,
         None,
         1,
@@ -1806,8 +1891,7 @@ def _make_friction_calendar_learning_robot(
     return _make_exercise_robot(
         domain,
         planner,
-        CalendarFrictionBeliefUpdater(env_model.world, tasks),
-        WeatherGatherer(),
+        *_make_friction_calendar_updater(env_model, tasks),
         lambda dreamer, _: make_source(dreamer, tasks),
         CurrentBeliefSource(),
         1,
@@ -1871,12 +1955,14 @@ def make_friction_calendar_dreaming_robot(
     awake_budget: int | None = None,
     recorder: CycleRecorder[FrictionState, FrictionTask, ArmArray] | None = None,
 ) -> FrictionRobot:
-    """A robot for the friction calendar that trains under the beliefs it forecasts
-    for the next horizon days, each equally often."""
-    del gathering_budget, execution_budget, planning_budget, recorder  # unused
+    """A robot for the friction calendar that trains under its dreams of the next
+    horizon days, each equally often (see FrictionRolloutSource)."""
+    del execution_budget, planning_budget, recorder  # unused
     return _make_friction_calendar_learning_robot(
         domain,
-        lambda dreamer, tasks: HorizonSource(dreamer, tasks.forecast, horizon),
+        lambda _, tasks: FrictionRolloutSource(
+            tasks, _friction_model(domain), gathering_budget, horizon
+        ),
         training_iterations,
         key_resolution,
         night_sims,
@@ -1912,13 +1998,15 @@ def make_friction_calendar_belief_coverage_robot(
     recorder: CycleRecorder[FrictionState, FrictionTask, ArmArray] | None = None,
 ) -> FrictionRobot:
     """A robot for the friction calendar that trains under the farthest of
-    num_candidates forecasts of the next horizon days from the beliefs it has
+    num_candidates dreams of the next horizon days from the beliefs it has
     trained under, by each zone's slick."""
-    del gathering_budget, execution_budget, planning_budget, recorder  # unused
+    del execution_budget, planning_budget, recorder  # unused
     return _make_friction_calendar_learning_robot(
         domain,
-        lambda dreamer, tasks: BeliefCoverageSource(
-            HorizonSource(dreamer, tasks.forecast, horizon),
+        lambda _, tasks: BeliefCoverageSource(
+            FrictionRolloutSource(
+                tasks, _friction_model(domain), gathering_budget, horizon
+            ),
             make_calendar_friction_features(tasks, key_resolution),
             num_candidates,
         ),
@@ -1970,7 +2058,7 @@ def make_friction_calendar_allocation_robot(
     of day_type_steps steps in each zone's slick. With task_credit, a day counts per
     task, plus day_bonus once whole (see HorizonModel), and tier_values are each
     task's chances."""
-    del gathering_budget, execution_budget, planning_budget, recorder  # unused
+    del execution_budget, planning_budget, recorder  # unused
     tasks = domain.task_distribution
     assert isinstance(tasks, FrictionCalendarTaskDistribution)
 
@@ -1992,8 +2080,10 @@ def make_friction_calendar_allocation_robot(
     )
     return _make_friction_calendar_learning_robot(
         domain,
-        lambda dreamer, calendar_tasks: HorizonAllocationSource(
-            HorizonSource(dreamer, calendar_tasks.forecast, horizon),
+        lambda _, calendar_tasks: HorizonAllocationSource(
+            FrictionRolloutSource(
+                calendar_tasks, _friction_model(domain), gathering_budget, horizon
+            ),
             model,
             rule,
             num_units,
