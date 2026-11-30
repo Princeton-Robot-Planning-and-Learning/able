@@ -137,19 +137,26 @@ FORECASTS = ((0.95, 0.05, 0.0), (0.7, 0.25, 0.05), (0.4, 0.4, 0.2))
 class Weather:
     """A forecast of rain for every day, the rain that falls, and what it does:
     each level of rain makes the zones it reaches (the entrances) slick_per_level
-    slicker, up to max_slick."""
+    slicker, up to max_slick. With damp_slick, each outcome is a level of rain and a
+    level of mopping of the main entrance, the first zone (3 * rain + mop), and each
+    level of mopping adds damp_slick more there."""
 
     chances: NDArray[np.float64]
     levels: NDArray[np.int64]
     zones: tuple[int, ...]
     slick_per_level: float
     max_slick: float
+    damp_slick: float = 0.0
 
     def slick(self, schedule: NDArray[np.float64], level: int) -> NDArray[np.float64]:
-        """The day's slick per zone with the schedule and a level of rain."""
+        """The day's slick per zone with the schedule and an outcome."""
+        rain, mop = divmod(level, 3) if self.damp_slick > 0.0 else (level, 0)
         slick = np.array(schedule, dtype=np.float64)
-        for zone in self.zones:
-            slick[zone] = min(self.max_slick, slick[zone] + level * self.slick_per_level)
+        for i, zone in enumerate(self.zones):
+            added = rain * self.slick_per_level + (
+                mop * self.damp_slick if i == 0 else 0
+            )
+            slick[zone] = min(self.max_slick, slick[zone] + added)
         return np.round(slick, 6)
 
 
@@ -160,18 +167,24 @@ def sample_weather(
     max_slick: float,
     rng: np.random.Generator,
     num_rain_zones: int = 1,
+    damp_slick: float = 0.0,
+    damp_chances: tuple[float, float, float] = (0.4, 0.2, 0.4),
 ) -> Weather:
     """A random forecast (clear, cloudy or stormy) for each day, the rain drawn from
-    it, and num_rain_zones random entrance zones."""
+    it, and num_rain_zones random entrance zones. With damp_slick, the main entrance
+    is also mopped each morning to a level drawn from damp_chances, unknown until
+    then."""
     kinds = rng.integers(len(FORECASTS), size=num_days)
     chances = np.array([FORECASTS[k] for k in kinds])
-    levels = np.array([rng.choice(3, p=c) for c in chances], dtype=np.int64)
+    if damp_slick > 0.0:
+        chances = np.array([np.outer(c, damp_chances).ravel() for c in chances])
+    levels = np.array([rng.choice(len(c), p=c) for c in chances], dtype=np.int64)
     zones = (
         (int(rng.integers(num_zones)),)
         if num_rain_zones == 1
         else tuple(sorted(int(z) for z in rng.permutation(num_zones)[:num_rain_zones]))
     )
-    return Weather(chances, levels, zones, slick_per_level, max_slick)
+    return Weather(chances, levels, zones, slick_per_level, max_slick, damp_slick)
 
 
 @dataclass(frozen=True)
@@ -303,7 +316,7 @@ class FrictionCalendarTaskDistribution(ExerciseTaskDistribution):
         level = (
             int(np.argmax(chances))
             if likely
-            else int(self._dream_rng.choice(3, p=chances))
+            else int(self._dream_rng.choice(len(chances), p=chances))
         )
         return self._weather.slick(schedule, level)
 
@@ -452,6 +465,8 @@ def make_friction_calendar_domain(
     drift_every: int = 1,
     drift_zones: int = 1,
     rain_zones: int = 1,
+    damp_slick: float = 0.0,
+    damp_chances: tuple[float, float, float] = (0.4, 0.2, 0.4),
 ) -> FrictionDomain:
     """Routine number seed from the routines file next to this module (see
     ROUTINES_PATH) on threeroutes with 8 floors, and a random calendar of the kind:
@@ -502,6 +517,8 @@ def make_friction_calendar_domain(
             max_slick,
             np.random.default_rng([seed, 13]),
             rain_zones,
+            damp_slick,
+            (damp_chances[0], damp_chances[1], damp_chances[2]),
         )
         true_days = StiffnessCalendar(
             np.array(
