@@ -73,6 +73,12 @@ day_bonus: 0.0
 # nearest (replay the nearest day's stored plan) or kernel (a plan averaged from the
 # stored plans for similar days).
 plan_model: nearest
+# POMCPOW simulations a push for finishing a replay that strays, or 0 to fail.
+repair_sims: 0
+# Most pushes a repair searches per task, or null for no limit.
+repair_max_searches: null
+# Slides (see PuckWorld.num_slides) a task may use while awake, or null.
+awake_budget: null
 # Whether training plans take a finishing shot when one stops the puck in the goal.
 finish: false
 # Where training plans are stored and shared between runs, or null.

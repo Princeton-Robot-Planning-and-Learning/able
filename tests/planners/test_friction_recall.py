@@ -16,7 +16,14 @@ from able.approaches import (
     make_friction_calendar_scratch_robot,
 )
 from able.envs.friction.calendar import make_friction_calendar_domain
-from able.planners.friction_recall import StoredPush, decode_plan, encode_plan
+from able.envs.friction.model import NO_PUSH
+from able.envs.friction.pomdp import HOLE
+from able.planners.friction_recall import (
+    FrictionRepairPolicy,
+    StoredPush,
+    decode_plan,
+    encode_plan,
+)
 from able.structs import Budget, PlanningFailure
 
 
@@ -77,6 +84,33 @@ def test_replay_reaches_the_goal_on_its_day_only(domain, tmp_path):
     far = belief.scaled(np.full(len(truth), np.exp(-0.4)))
     with pytest.raises(PlanningFailure):
         planner.plan(task, far, params, Budget(max_iterations=1), rng)
+    repair = dataclasses.replace(params, repair_sims=20)
+    policy = planner.plan(task, far, repair, Budget(max_iterations=1), rng)
+    assert isinstance(policy, FrictionRepairPolicy)
+    assert policy.get_planning_stats()["replayed_pushes"] < len(policy.pushes) + 1
+
+
+def test_repair_searches_without_a_plan(domain):
+    """With repair simulations and nothing stored, every push is searched with
+    POMCPOW, and each search counts its simulations."""
+    planner, tasks = _make_friction_calendar_planner(
+        domain, 0.1, 200, 0, None, repair_sims=10
+    )
+    task, rng = tasks.get_tasks()[0], np.random.default_rng(0)
+    policy = planner.plan(
+        task,
+        domain.initial_belief,
+        planner.get_default_params(),
+        Budget(max_iterations=1),
+        rng,
+    )
+    model, state = domain.env_model, task.initial_state
+    truth = domain.real_env.hidden_params
+    for _ in range(2):
+        state = model.sample_next_state(state, policy.get_action(state), truth, rng)
+    stats = policy.get_planning_stats()
+    assert stats["replayed_pushes"] == 0 and stats["repair_searches"] == 2
+    assert stats["num_sims"] == 1 + 2 * 10
 
 
 @pytest.mark.parametrize(
@@ -151,3 +185,79 @@ def test_plan_kernel_averages_plans_of_the_same_route():
     assert plan[1].stance == 0.0
     nothing = model.sample(np.array([2, 0.1, 0, 0]), 1, np.random.default_rng(0))
     assert len(nothing) == 0
+
+
+def test_repair_stops_at_its_search_limit(domain):
+    """A repair limited to one search plans one push and then gives up."""
+    planner, tasks = _make_friction_calendar_planner(
+        domain, 0.1, 200, 0, None, repair_sims=10, repair_max_searches=1
+    )
+    task, rng = tasks.get_tasks()[0], np.random.default_rng(0)
+    policy = planner.plan(
+        task,
+        domain.initial_belief,
+        planner.get_default_params(),
+        Budget(max_iterations=1),
+        rng,
+    )
+    model, state = domain.env_model, task.initial_state
+    truth = domain.real_env.hidden_params
+    state = model.sample_next_state(state, policy.get_action(state), truth, rng)
+    assert policy.get_action(state).angle == NO_PUSH.angle
+    assert policy.get_planning_stats()["repair_searches"] == 1
+
+
+def test_awake_budget_stops_planning(domain):
+    """Without a plan the repair tries a finishing shot first, and once the awake
+    budget's slides are spent it gives up."""
+    planner, tasks = _make_friction_calendar_planner(
+        domain, 0.1, 200, 0, None, repair_sims=10, awake_budget=10
+    )
+    task, rng = tasks.get_tasks()[0], np.random.default_rng(0)
+    policy = planner.plan(
+        task,
+        domain.initial_belief,
+        planner.get_default_params(),
+        Budget(max_iterations=1),
+        rng,
+    )
+    model, state = domain.env_model, task.initial_state
+    truth = domain.real_env.hidden_params
+    state = model.sample_next_state(state, policy.get_action(state), truth, rng)
+    stats = policy.get_planning_stats()
+    assert stats["slides"] >= 3660
+    if not state.ended:
+        assert policy.get_action(state).angle == NO_PUSH.angle
+
+
+def test_aim_keeps_a_push_that_already_stops_where_planned(domain):
+    """A stored push whose stop the frictions reproduce is aimed unchanged, at the
+    cost of one slide per stance tried."""
+    from able.envs.friction.world import (  # pylint: disable=import-outside-toplevel
+        PuckWorld,
+    )
+
+    planner, tasks = _make_friction_calendar_planner(domain, 0.1, 200, 0, None)
+    task = tasks.get_tasks()[0]
+    frictions = np.asarray(domain.initial_belief.mean)
+    puck = task.initial_state.puck_array
+    for angle in np.linspace(-np.pi, np.pi, 24, endpoint=False):
+        push = planner.aim(
+            puck,
+            StoredPush(float(angle), 0.6, None, (0.0, 0.0)),
+            frictions,
+            task.goal,
+            0.0,
+        )
+        if push is None:
+            continue
+        outcome = planner.predict_stop(puck, push, frictions, task.goal)
+        if outcome is None or outcome[1] == HOLE:
+            continue
+        stored = StoredPush(push.angle, push.speed, push.stance, tuple(outcome[0]))
+        before = PuckWorld.num_slides
+        aimed = planner.aim(puck, stored, frictions, task.goal, np.radians(20.0))
+        assert aimed == push
+        assert PuckWorld.num_slides - before <= len(planner.pomdp.stances) + 1
+        return
+    pytest.fail("No feasible push to test")

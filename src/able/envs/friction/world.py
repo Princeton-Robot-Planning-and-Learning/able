@@ -418,7 +418,11 @@ class Push:
 
 
 class PuckWorld:
-    """A map with the physics: slides, push feasibility and driving distances."""
+    """A map with the physics: slides, push feasibility and driving distances.
+    num_slides counts the slides of every world in the process, as a measure of
+    planning compute."""
+
+    num_slides = 0
 
     def __init__(self, puck_map: PuckMap, physics: PuckPhysics | None = None) -> None:
         self.puck_map = puck_map
@@ -847,6 +851,7 @@ class PuckWorld:
 
         Decel is friction * g under the center; frictionless bounces off walls, `robot`.
         """
+        PuckWorld.num_slides += 1
         phys = self.physics
         h = self.puck_map.cell_size
         point = np.array(start, dtype=np.float64)
