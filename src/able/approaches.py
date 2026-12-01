@@ -1484,10 +1484,15 @@ def _make_limb_calendar_dreams(
     tasks: LimbCalendarTaskDistribution,
     gathering_budget: Budget,
     horizon: int,
-) -> RolloutHorizonSource:
-    """Dreams of the next horizon days, each a rollout of the days up to it in which
-    the imagined person drifts as the real one does and answers the robot's
-    queries."""
+    dreams: str,
+) -> HorizonSource:
+    """Dreams of the next horizon days. Under "rollout", each is a rollout of the days
+    up to it in which the imagined person drifts as the real one does and answers the
+    robot's queries. Under "original", each is the calendar's forecast of the belief
+    for its day, with no sampled person and no queries."""
+    if dreams == "original":
+        return HorizonSource(CurrentBeliefSource(), tasks.forecast, horizon)
+    assert dreams == "rollout", "dreams is rollout or original"
     updater, gatherer = _make_limb_calendar_gathering(domain)
     return RolloutHorizonSource(
         tasks, domain.env_model, gatherer, updater, gathering_budget, horizon
@@ -1569,6 +1574,7 @@ def make_limb_calendar_dreaming_robot(
     horizon: int = 1,
     key_resolution: float = 0.03,
     confidence: float = 0.5,
+    dreams: str = "rollout",
     seed: int = 0,
     recorder: CycleRecorder[LimbState, LimbTask, ArmArray] | None = None,
 ) -> LimbRobot:
@@ -1578,7 +1584,7 @@ def make_limb_calendar_dreaming_robot(
     return _make_limb_calendar_learning_robot(
         domain,
         lambda _, tasks: _make_limb_calendar_dreams(
-            domain, tasks, gathering_budget, horizon
+            domain, tasks, gathering_budget, horizon, dreams
         ),
         training_iterations,
         key_resolution,
@@ -1597,6 +1603,7 @@ def make_limb_calendar_belief_coverage_robot(
     num_candidates: int = 4,
     key_resolution: float = 0.03,
     confidence: float = 0.5,
+    dreams: str = "rollout",
     seed: int = 0,
     recorder: CycleRecorder[LimbState, LimbTask, ArmArray] | None = None,
 ) -> LimbRobot:
@@ -1607,7 +1614,9 @@ def make_limb_calendar_belief_coverage_robot(
     return _make_limb_calendar_learning_robot(
         domain,
         lambda _, tasks: BeliefCoverageSource(
-            _make_limb_calendar_dreams(domain, tasks, gathering_budget, horizon),
+            _make_limb_calendar_dreams(
+                domain, tasks, gathering_budget, horizon, dreams
+            ),
             make_calendar_limb_features(tasks, key_resolution),
             num_candidates,
         ),
@@ -1634,6 +1643,7 @@ def make_limb_calendar_allocation_robot(
     dreams_per_unit: int = 16,
     key_resolution: float = 0.03,
     confidence: float = 0.5,
+    dreams: str = "rollout",
     seed: int = 0,
     recorder: CycleRecorder[LimbState, LimbTask, ArmArray] | None = None,
 ) -> LimbRobot:
@@ -1672,7 +1682,7 @@ def make_limb_calendar_allocation_robot(
         domain,
         lambda _, calendar_tasks: HorizonAllocationSource(
             _make_limb_calendar_dreams(
-                domain, calendar_tasks, gathering_budget, horizon
+                domain, calendar_tasks, gathering_budget, horizon, dreams
             ),
             model,
             rule,

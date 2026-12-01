@@ -61,3 +61,6 @@ tier_values: [1.0, 0.56]
 task_credit: false
 # With task_credit, the bonus for a whole day, times its tier value.
 day_bonus: 0.0
+# The dreams of the methods that look ahead: rollout samples a person and simulates
+# the coming days' queries; original is the calendar's forecast of the belief only.
+dreams: rollout

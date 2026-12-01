@@ -5,6 +5,7 @@
 import numpy as np
 import pytest
 
+from able import approaches
 from able.belief_updaters.range_of_motion import RangeOfMotionBeliefUpdater
 from able.beliefs.range_of_motion import RangeOfMotionBelief
 from able.envs.calendar import ExerciseTask
@@ -212,3 +213,28 @@ def test_dreams_spread_with_queries(request):
     assert len({tuple(np.round(d.mean, 4)) for d in dreams}) > 1
     dream = make_source(0).draw_day(1, belief, None, rng).belief
     assert np.allclose(dream.mean, belief.mean)
+
+
+def test_original_dreams_are_the_forecast(request):
+    """Original dreams are the calendar's forecast of the belief, with no sampled
+    person and no queries, and rollout dreams are the default."""
+    domain, tasks, _ = _get_parts(prior="population")
+    request.addfinalizer(domain.env_model.close)
+    budget = Budget(max_iterations=1)
+    belief = domain.initial_belief
+    source = approaches._make_limb_calendar_dreams(  # pylint: disable=protected-access
+        domain, tasks, budget, 4, "original"
+    )
+    rng = np.random.default_rng(0)
+    for i in range(8):
+        dream = source.draw_day(i, belief, None, rng)
+        forecast = tasks.forecast(belief, dream.days_ahead)
+        assert np.allclose(dream.belief.mean, forecast.mean)
+    rolled = approaches._make_limb_calendar_dreams(  # pylint: disable=protected-access
+        domain, tasks, budget, 4, "rollout"
+    )
+    assert isinstance(rolled, RolloutHorizonSource)
+    with pytest.raises(AssertionError):
+        approaches._make_limb_calendar_dreams(  # pylint: disable=protected-access
+            domain, tasks, budget, 4, "other"
+        )
