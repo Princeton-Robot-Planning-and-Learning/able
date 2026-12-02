@@ -177,7 +177,31 @@ def test_reach_floor_at_answer():
     assert np.array_equal(after.mean, belief.mean)
 
 
-@pytest.mark.parametrize("reach_update", ["answer"])
+def test_reach_soft_update():
+    """Tests that "soft" floors at the answer and moves the belief toward larger
+    limits, with more weight the nearer the target was to the believed limit."""
+    updater = RangeOfMotionBeliefUpdater(VARIANT, MODEL, reach_update="soft")
+    belief = _prior()
+    mean = belief.truncated_mean[1]
+    target = mean * MAGNITUDES[1]
+    after = updater.update_from_queries(
+        belief, [_response(1, target, reached_target=True)]
+    )
+    assert after.lower[1] == pytest.approx(mean)
+    assert after.truncated_mean[1] > mean
+    assert np.array_equal(after.mean[[0, 2]], belief.mean[[0, 2]])
+
+
+def test_with_moments():
+    """Tests that the refit truncated Gaussian has the asked moments."""
+    belief = _prior().with_floor(0, 0.8)
+    after = belief.with_moments(0, 0.86, 0.03)
+    assert after.truncated_mean[0] == pytest.approx(0.86, abs=1e-4)
+    assert after.truncated_stddev[0] == pytest.approx(0.03, abs=1e-4)
+    assert after.lower[0] == belief.lower[0]
+
+
+@pytest.mark.parametrize("reach_update", ["answer", "soft"])
 def test_reach_never_excludes_the_person(reach_update):
     """Tests that answered queries near the limit never floor above the true limit,
     while flooring at the mean short fall does."""

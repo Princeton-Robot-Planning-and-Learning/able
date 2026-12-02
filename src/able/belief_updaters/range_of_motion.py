@@ -4,6 +4,7 @@ from typing import Sequence
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy.stats import truncnorm
 
 from able.belief_updaters.base import BeliefUpdater
 from able.beliefs.base import Belief
@@ -18,7 +19,7 @@ from able.structs import QueryResponse
 # angle up to numerical noise.
 FLOOR_STEP = 1e-3
 _GRID_SIZE = 400
-REACH_UPDATES = ("mean_short_fall", "answer")
+REACH_UPDATES = ("mean_short_fall", "answer", "soft")
 
 
 def _has_ended(state: LimbState) -> bool:
@@ -37,7 +38,9 @@ class RangeOfMotionBeliefUpdater(
     the limit lies beyond it. How that counts is reach_update:
     "mean_short_fall" raises the floor to the answer plus the mean short fall (can
     land above the true limit, since only small short falls let the person reach);
-    "answer" raises the floor to the answer, the only sure bound. A push that never
+    "answer" raises the floor to the answer, the only sure bound; "soft" does that
+    and also weighs the belief by the chance of reaching, P(short fall <= limit -
+    target), refitting the truncated Gaussian to the result. A push that never
     settled or hit the speed cap shows nothing.
 
     Motion: when the person signals that the limb passed their limit, the signalled
@@ -179,4 +182,39 @@ class RangeOfMotionBeliefUpdater(
             return belief.with_floor(
                 motion, (outcome.answer + model.short_fall) / magnitude
             )
-        return belief.with_floor(motion, outcome.answer / magnitude)
+        belief = belief.with_floor(motion, outcome.answer / magnitude)
+        if self._reach_update == "answer":
+            return belief
+        return self._weigh_by_reach(belief, motion, outcome.target / magnitude)
+
+    def _weigh_by_reach(
+        self, belief: RangeOfMotionBelief, motion: int, target: float
+    ) -> RangeOfMotionBelief:
+        """The belief weighed by P(reach | scale) = F(scale - target), with F the
+        short fall's CDF in scale units, refit as a truncated Gaussian with the same
+        bounds."""
+        model = self._query_model
+        magnitude = self._magnitudes[motion]
+        lower, high = belief.lower[motion], belief.high[motion]
+        if high - lower <= FLOOR_STEP:
+            return belief
+        scales = np.linspace(lower, high, _GRID_SIZE)
+        a = -model.short_fall_mean / model.short_fall_stddev
+        b = (model.max_short_fall - model.short_fall_mean) / model.short_fall_stddev
+        reach = truncnorm.cdf(
+            (scales - target) * magnitude,
+            a,
+            b,
+            loc=model.short_fall_mean,
+            scale=model.short_fall_stddev,
+        )
+        log_weights = belief.get_log_density(motion, scales) + np.log(
+            np.maximum(reach, 1e-300)
+        )
+        weights = np.exp(log_weights - log_weights.max())
+        weights /= weights.sum()
+        mean = float(weights @ scales)
+        stddev = float(np.sqrt(weights @ (scales - mean) ** 2))
+        if stddev <= 0.0:
+            return belief
+        return belief.with_moments(motion, mean, stddev)

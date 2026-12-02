@@ -6,6 +6,7 @@ from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
+from scipy.optimize import least_squares
 from scipy.stats import truncnorm
 
 from able.beliefs.base import Belief
@@ -115,6 +116,24 @@ class RangeOfMotionBelief(Belief[NDArray[np.float64]]):
         mean, stddev = self.mean.copy(), self.stddev.copy()
         mean[motion], stddev[motion] = posterior_mean, np.sqrt(posterior_var)
         return dataclasses.replace(self, mean=mean, stddev=stddev)
+
+    def with_moments(
+        self, motion: int, mean: float, stddev: float
+    ) -> "RangeOfMotionBelief":
+        """The belief whose truncated Gaussian for the motion has the given mean and
+        standard deviation, within its current bounds, found by matching them."""
+        lower, high = self.lower[motion], self.high[motion]
+
+        def gap(params: NDArray[np.float64]) -> NDArray[np.float64]:
+            loc, scale = params[0], np.exp(params[1])
+            dist = truncnorm((lower - loc) / scale, (high - loc) / scale, loc, scale)
+            return np.array([dist.mean() - mean, dist.std() - stddev]) / stddev
+
+        start = np.array([mean, np.log(stddev)])
+        fit = least_squares(gap, start, xtol=1e-10, ftol=1e-10)
+        new_mean, new_stddev = self.mean.copy(), self.stddev.copy()
+        new_mean[motion], new_stddev[motion] = fit.x[0], float(np.exp(fit.x[1]))
+        return dataclasses.replace(self, mean=new_mean, stddev=new_stddev)
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, RangeOfMotionBelief):

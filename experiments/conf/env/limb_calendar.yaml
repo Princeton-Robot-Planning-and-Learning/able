@@ -37,8 +37,9 @@ env:
     # person stops.
     query_noise: 0.05
     # How the robot reads a query whose target the person reached: "mean_short_fall"
-    # (floor at the answer plus the mean short fall, can land above the true limit)
-    # or "answer" (floor at the answer). See RangeOfMotionBeliefUpdater.
+    # (floor at the answer plus the mean short fall, can land above the true limit),
+    # "answer" (floor at the answer) or "soft" (that floor, plus weighing the belief
+    # by the chance of reaching). See RangeOfMotionBeliefUpdater.
     reach_update: mean_short_fall
   renderer: null
 budgets:
