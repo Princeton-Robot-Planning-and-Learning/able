@@ -102,7 +102,9 @@ class LimbModel(
     costs nothing, and the terminal cost is the distance from the limb to the goal.
     A task succeeds if the limb reached the goal, no constraint broke, and the limb
     never passed the person's limit. The sensed resistance has a Gaussian error with
-    standard deviation torque_noise (N m), the same for the whole task.
+    standard deviation torque_noise (N m), the same for the whole task. The robot
+    reads a query whose target was reached as reach_update says (see
+    RangeOfMotionBeliefUpdater).
     """
 
     def __init__(
@@ -114,9 +116,11 @@ class LimbModel(
         max_robot_velocity: float = 2.0,
         query_model: QueryModel = QueryModel(),
         torque_noise: float = 1.0,
+        reach_update: str = "mean_short_fall",
     ) -> None:
         self.variant = variant
         self.torque_noise = torque_noise
+        self.reach_update = reach_update
         self.settings = settings
         self.action_repeat = action_repeat
         self.max_robot_velocity = max_robot_velocity

@@ -36,6 +36,10 @@ env:
     # In a query, the standard deviation (rad) of how far short of their limit the
     # person stops.
     query_noise: 0.05
+    # How the robot reads a query whose target the person reached: "mean_short_fall"
+    # (floor at the answer plus the mean short fall, can land above the true limit)
+    # or "answer" (floor at the answer). See RangeOfMotionBeliefUpdater.
+    reach_update: mean_short_fall
   renderer: null
 budgets:
   sleep:
