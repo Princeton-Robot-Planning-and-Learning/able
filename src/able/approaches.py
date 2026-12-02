@@ -1475,6 +1475,7 @@ def _make_limb_calendar_gathering(
         env_model.query_model,
         env_model.settings.person,
         env_model.torque_noise,
+        reach_update=env_model.reach_update,
     )
     return updater, PushToLimitGatherer(env_model.variant, updater)
 

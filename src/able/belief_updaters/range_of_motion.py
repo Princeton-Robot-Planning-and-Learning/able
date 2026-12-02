@@ -18,6 +18,7 @@ from able.structs import QueryResponse
 # angle up to numerical noise.
 FLOOR_STEP = 1e-3
 _GRID_SIZE = 400
+REACH_UPDATES = ("mean_short_fall", "answer")
 
 
 def _has_ended(state: LimbState) -> bool:
@@ -33,8 +34,11 @@ class RangeOfMotionBeliefUpdater(
 
     Responses: where a settled person stopped measures their limit, short of it by
     the query model's mean short fall and with its noise. Reaching the target shows
-    the limit lies beyond it, which raises the floor. A push that never settled or
-    hit the speed cap shows nothing.
+    the limit lies beyond it. How that counts is reach_update:
+    "mean_short_fall" raises the floor to the answer plus the mean short fall (can
+    land above the true limit, since only small short falls let the person reach);
+    "answer" raises the floor to the answer, the only sure bound. A push that never
+    settled or hit the speed cap shows nothing.
 
     Motion: when the person signals that the limb passed their limit, the signalled
     angle measures the limit. Until then, the farthest the limb has gone raises the
@@ -52,8 +56,11 @@ class RangeOfMotionBeliefUpdater(
         person: PersonModel = PersonModel(),
         torque_noise: float = 1.0,
         num_stddevs: float = 2.0,
+        reach_update: str = "mean_short_fall",
     ) -> None:
         assert torque_noise > 0.0, "Need noisy torque sensing"
+        assert reach_update in REACH_UPDATES, f"reach_update is one of {REACH_UPDATES}"
+        self._reach_update = reach_update
         self._magnitudes = variant.default_magnitudes
         self._query_model = query_model
         self._person = person
@@ -153,8 +160,7 @@ class RangeOfMotionBeliefUpdater(
             if outcome.peak_velocity >= model.max_velocity:
                 continue
             if outcome.reached_target:
-                scale = (outcome.answer + model.short_fall) / magnitude
-                belief = belief.with_floor(outcome.motion, scale)
+                belief = self._update_from_reach(belief, outcome)
             elif outcome.settled:
                 belief = belief.with_measurement(
                     outcome.motion,
@@ -162,3 +168,15 @@ class RangeOfMotionBeliefUpdater(
                     model.noise_stddev / magnitude,
                 )
         return belief
+
+    def _update_from_reach(
+        self, belief: RangeOfMotionBelief, outcome: QueryOutcome
+    ) -> RangeOfMotionBelief:
+        model = self._query_model
+        motion = outcome.motion
+        magnitude = self._magnitudes[motion]
+        if self._reach_update == "mean_short_fall":
+            return belief.with_floor(
+                motion, (outcome.answer + model.short_fall) / magnitude
+            )
+        return belief.with_floor(motion, outcome.answer / magnitude)
