@@ -15,7 +15,7 @@ from able.learners.allocation import (
     allocate,
     allocate_by_gains,
     get_cliff_gain,
-    get_competence_gain,
+    get_competence_gains,
     get_diminishing_gain,
     get_equal_features_transfer,
     get_ramp_gain,
@@ -247,11 +247,13 @@ def test_forgetting_and_independent_transfer():
     assert len(schedule) == 2
 
 
-def test_competence_gain_splits_units_evenly():
-    """Tests that units spread evenly over the tasks and each raises its task's
-    competence by the rate, up to 1."""
-    gains = get_competence_gain(np.array(0.1), 0.3, 2, np.array([0, 1, 2, 3, 9]))
-    np.testing.assert_allclose(gains, [0.01, 0.04, 0.16, 0.28, 1.0])
+def test_competence_gains_train_the_least_competent_task():
+    """Tests that each unit raises the least competent task by the rate, up to 1,
+    and that a belief's gain is the product over its tasks."""
+    gains = get_competence_gains(np.array([0.1, 0.1]), 0.3, 6)
+    np.testing.assert_allclose(gains, [0.01, 0.04, 0.16, 0.28, 0.49, 0.7, 1.0])
+    gains = get_competence_gains(np.array([0.001, 0.2, 1.0]), 0.55, 2)
+    np.testing.assert_allclose(gains, [0.0002, 0.1102, 0.41325])
 
 
 def test_allocation_by_gains_is_a_knapsack():
@@ -282,13 +284,17 @@ def test_new_deliberate_practice_follows_measured_competence():
 
 
 def test_competence_model_measures_trained_beliefs():
-    """Tests that a trained belief's competence counts its untrained tasks as
-    before, and that the rate moves toward the measured gain per unit."""
+    """Tests that units set the competences of the tasks they trained, the least
+    competent ones, and that the rate moves toward the measured gain per unit."""
     model = CompetenceModel(get_equal_features_transfer, 4)
     model.update(np.array([[0.0], [0.0]]), np.array([1.0, 0.5]))
-    expected = (1.5 + 2 * 0.001) / 4
-    np.testing.assert_allclose(model.get(np.array([[0.0], [1.0]])), [expected, 0.001])
-    gain = (expected - 0.001) * 4 / 2
+    np.testing.assert_allclose(
+        model.get(np.array([[0.0], [1.0]])),
+        [[0.001, 0.001, 0.5, 1.0], [0.001] * 4],
+    )
+    gain = (1.5 - 2 * 0.001) / 2
     assert model.rate == pytest.approx(0.75 * 0.2 + 0.25 * gain)
+    model.update(np.array([[0.0]]), np.array([1.0]))
+    np.testing.assert_allclose(model.get(np.array([[0.0]]))[0], [0.001, 0.5, 1.0, 1.0])
     model.forget()
-    np.testing.assert_allclose(model.get(np.array([[0.0]])), [0.001])
+    np.testing.assert_allclose(model.get(np.array([[0.0]])), [[0.001] * 4])

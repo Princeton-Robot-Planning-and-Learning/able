@@ -169,29 +169,29 @@ def make_moment_transfer(
     return transfer
 
 
-def get_competence_gain(
-    competence: NDArray[np.float64],
-    rate: float,
-    num_tasks: int,
-    units: NDArray[np.float64],
+def get_competence_gains(
+    competence: NDArray[np.float64], rate: float, max_units: int
 ) -> NDArray[np.float64]:
-    """The chance that all num_tasks tasks succeed after the units, split as evenly
-    as possible among them: prod_k min(1, competence + rate * units_k)."""
-    units = np.floor(np.asarray(units, dtype=np.float64) + _TOLERANCE)
-    each = np.floor(units / num_tasks)
-    extra = units - each * num_tasks
-    more = np.minimum(1.0, competence + rate * (each + 1.0))
-    fewer = np.minimum(1.0, competence + rate * each)
-    return more**extra * fewer ** (num_tasks - extra)
+    """gains[a]: the chance that every task succeeds after a units, each raising
+    the least competent task's competence by rate:
+    prod_k min(1, competence_k + rate * units_k)."""
+    competence = np.array(competence, dtype=np.float64)
+    gains = [np.prod(competence)]
+    for _ in range(max_units):
+        k = np.argmin(competence)
+        competence[k] = min(1.0, competence[k] + rate)
+        gains.append(np.prod(competence))
+    return np.array(gains)
 
 
 class CompetenceModel:
     """Deliberate Practice's competence model (Vats et al., Eq. 2) for beliefs.
 
-    A belief's num_tasks tasks each succeed with its competence: the success
-    measured after the last sleep that trained a belief transferring fully to it,
-    or _START_COMPETENCE before any. Each unit raises a task's competence by
-    rate, a running average of the measured gains per unit."""
+    Each of a belief's num_tasks tasks succeeds with its own competence: the
+    success measured after the last sleep that trained it, at a belief that
+    transfers fully to this one, or _START_COMPETENCE before. A unit trains the
+    least competent task, as the learners pick the least trained one, and raises
+    its competence by rate, a running average of the measured gains per unit."""
 
     def __init__(
         self,
@@ -203,49 +203,48 @@ class CompetenceModel:
         assert num_tasks > 0, "Need a task"
         self._transfer = transfer
         self._num_tasks = num_tasks
-        self._competence: dict[tuple[float, ...], float] = {}
+        # Each trained belief's task competences, lowest first.
+        self._competence: dict[tuple[float, ...], NDArray[np.float64]] = {}
         self.rate = _START_RATE
 
     def get(self, features: NDArray[np.float64]) -> NDArray[np.float64]:
-        """The competence at each row of features."""
-        start = np.full(len(features), _START_COMPETENCE)
+        """The task competences, lowest first, at each row of features: those of
+        the fully transferring trained belief whose tasks all succeed most often."""
+        result = np.full((len(features), self._num_tasks), _START_COMPETENCE)
         if not self._competence:
-            return start
+            return result
+        stored = list(self._competence.values())
         full = self._transfer(features, np.array(list(self._competence)))
-        measured = np.array(list(self._competence.values()))[None, :]
-        return np.maximum(
-            start, np.where(full >= 1.0 - _TOLERANCE, measured, 0.0).max(axis=1)
-        )
+        for i, j in zip(*np.nonzero(full >= 1.0 - _TOLERANCE)):
+            if np.prod(stored[j]) > np.prod(result[i]):
+                result[i] = stored[j]
+        return result
 
     def get_gains(
         self, features: NDArray[np.float64], max_units: int
     ) -> NDArray[np.float64]:
         """gains[i, a]: the predicted success at row i of features after a units."""
-        return get_competence_gain(
-            self.get(features)[:, None],
-            self.rate,
-            self._num_tasks,
-            np.arange(max_units + 1, dtype=np.float64)[None, :],
+        return np.array(
+            [get_competence_gains(c, self.rate, max_units) for c in self.get(features)]
         )
 
     def update(
         self, features: NDArray[np.float64], successes: NDArray[np.float64]
     ) -> None:
-        """Measure each trained belief's competence from one row of features and
-        the share of training tasks the refit planner solved per unit, with its
-        untrained tasks unchanged, and move the rate toward the gain per unit."""
+        """Set the competences of the tasks each trained belief's units trained,
+        its least competent ones, from one row of features and the share of
+        training tasks the refit planner solved per unit, and move the rate toward
+        the gain per unit."""
         rows, inverse = np.unique(features, axis=0, return_inverse=True)
         inverse = np.asarray(inverse).reshape(-1)
-        before = self.get(rows)
-        for i, row in enumerate(rows):
-            units = int(np.sum(inverse == i))
-            untrained = max(self._num_tasks - units, 0) * before[i]
-            after = (successes[inverse == i].sum() + untrained) / max(
-                self._num_tasks, units
-            )
-            gain = max(after - before[i], 0.0) * self._num_tasks / units
+        for i, before in enumerate(self.get(rows)):
+            measured = successes[inverse == i]
+            after = before.copy()
+            for k in range(min(len(measured), self._num_tasks)):
+                after[k] = measured[k :: self._num_tasks].mean()
+            gain = max(float((after - before).sum()), 0.0) / len(measured)
             self.rate = (1.0 - _RATE_STEP) * self.rate + _RATE_STEP * gain
-            self._competence[tuple(row)] = after
+            self._competence[tuple(rows[i])] = np.sort(after)
 
     def forget(self) -> None:
         """Return every belief to the starting competence, keeping the rate."""
