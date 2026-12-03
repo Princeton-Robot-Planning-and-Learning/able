@@ -40,7 +40,7 @@ env:
     # (floor at the answer plus the mean short fall, can land above the true limit),
     # "answer" (floor at the answer) or "soft" (that floor, plus weighing the belief
     # by the chance of reaching). See RangeOfMotionBeliefUpdater.
-    reach_update: mean_short_fall
+    reach_update: soft
   renderer: null
 budgets:
   sleep:

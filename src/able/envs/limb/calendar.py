@@ -356,7 +356,7 @@ def make_limb_calendar_domain(
     drift_prob: float = 0.0,
     prior: str = "survey",
     query_noise: float = 0.05,
-    reach_update: str = "mean_short_fall",
+    reach_update: str = "soft",
 ) -> LimbCalendarDomain:
     """Person number seed (see PEOPLE_PATH) with a random calendar of the kind.
 

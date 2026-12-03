@@ -45,9 +45,9 @@ def _response(motion, answer, reached_target=False, settled=True, peak=0.5):
 
 
 def test_update_from_queries():
-    """Tests that settled answers measure, reaching the target raises the floor,
-    and other answers show nothing."""
-    updater = RangeOfMotionBeliefUpdater(VARIANT, MODEL)
+    """Tests that settled answers measure, reaching the target raises the floor
+    (under the old mean_short_fall rule), and other answers show nothing."""
+    updater = RangeOfMotionBeliefUpdater(VARIANT, MODEL, reach_update="mean_short_fall")
     belief = _prior()
     after = updater.update_from_queries(belief, [_response(0, 0.8 * MAGNITUDES[0])])
     assert after.stddev[0] < belief.stddev[0]
@@ -208,7 +208,7 @@ def test_reach_never_excludes_the_person(reach_update):
     theta = np.array([0.85, 1.05, 0.95])
     rng = np.random.default_rng(0)
     fixed = RangeOfMotionBeliefUpdater(VARIANT, MODEL, reach_update=reach_update)
-    old = RangeOfMotionBeliefUpdater(VARIANT, MODEL)
+    old = RangeOfMotionBeliefUpdater(VARIANT, MODEL, reach_update="mean_short_fall")
     belief = old_belief = _prior()
     for i in range(60):
         motion = i % 3

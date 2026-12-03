@@ -59,7 +59,7 @@ class RangeOfMotionBeliefUpdater(
         person: PersonModel = PersonModel(),
         torque_noise: float = 1.0,
         num_stddevs: float = 2.0,
-        reach_update: str = "mean_short_fall",
+        reach_update: str = "soft",
     ) -> None:
         assert torque_noise > 0.0, "Need noisy torque sensing"
         assert reach_update in REACH_UPDATES, f"reach_update is one of {REACH_UPDATES}"

@@ -116,7 +116,7 @@ class LimbModel(
         max_robot_velocity: float = 2.0,
         query_model: QueryModel = QueryModel(),
         torque_noise: float = 1.0,
-        reach_update: str = "mean_short_fall",
+        reach_update: str = "soft",
     ) -> None:
         self.variant = variant
         self.torque_noise = torque_noise
