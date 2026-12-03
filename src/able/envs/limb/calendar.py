@@ -356,6 +356,7 @@ def make_limb_calendar_domain(
     drift_prob: float = 0.0,
     prior: str = "survey",
     query_noise: float = 0.05,
+    reach_update: str = "soft",
 ) -> LimbCalendarDomain:
     """Person number seed (see PEOPLE_PATH) with a random calendar of the kind.
 
@@ -380,7 +381,8 @@ def make_limb_calendar_domain(
     standard deviation, moved by the calendar's first day like the person's own.
 
     In a query, the person stops short of their limit by a distance whose standard
-    deviation is query_noise (rad).
+    deviation is query_noise (rad). reach_update is how the robot reads a query whose
+    target was reached (see RangeOfMotionBeliefUpdater).
     """
     assert prior in ("survey", "population"), "prior is survey or population"
     person = load_person(seed, people_path)
@@ -390,6 +392,7 @@ def make_limb_calendar_domain(
         variant,
         horizon=horizon,
         query_model=QueryModel(short_fall_stddev=query_noise),
+        reach_update=reach_update,
     )
     num_motions = len(variant.active_motions)
     days = sample_calendar(

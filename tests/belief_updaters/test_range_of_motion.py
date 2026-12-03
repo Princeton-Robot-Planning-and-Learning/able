@@ -45,9 +45,9 @@ def _response(motion, answer, reached_target=False, settled=True, peak=0.5):
 
 
 def test_update_from_queries():
-    """Tests that settled answers measure, reaching the target raises the floor,
-    and other answers show nothing."""
-    updater = RangeOfMotionBeliefUpdater(VARIANT, MODEL)
+    """Tests that settled answers measure, reaching the target raises the floor
+    (under the old mean_short_fall rule), and other answers show nothing."""
+    updater = RangeOfMotionBeliefUpdater(VARIANT, MODEL, reach_update="mean_short_fall")
     belief = _prior()
     after = updater.update_from_queries(belief, [_response(0, 0.8 * MAGNITUDES[0])])
     assert after.stddev[0] < belief.stddev[0]
@@ -154,3 +154,68 @@ def test_update_from_resistance():
     )
     assert np.array_equal(unlikely.mean, narrow.mean)
     assert np.array_equal(unlikely.stddev, narrow.stddev)
+
+
+def _ask(theta, motion, target, rng):
+    """A query answered as the simulator's person would, without the physics."""
+    limit = theta[motion] * MAGNITUDES[motion]
+    short_fall = MODEL.sample_short_fall(rng)
+    reached = target <= limit - short_fall
+    answer = target if reached else limit - short_fall
+    outcome = QueryOutcome(motion, target, answer, reached, short_fall, True, 0.5)
+    return QueryResponse(LimbQuery(motion, target), outcome)
+
+
+def test_reach_floor_at_answer():
+    """Tests that "answer" floors a reached target at the answer itself."""
+    updater = RangeOfMotionBeliefUpdater(VARIANT, MODEL, reach_update="answer")
+    belief = _prior()
+    after = updater.update_from_queries(
+        belief, [_response(1, MAGNITUDES[1], reached_target=True)]
+    )
+    assert after.lower[1] == pytest.approx(1.0)
+    assert np.array_equal(after.mean, belief.mean)
+
+
+def test_reach_soft_update():
+    """Tests that "soft" floors at the answer and moves the belief toward larger
+    limits, with more weight the nearer the target was to the believed limit."""
+    updater = RangeOfMotionBeliefUpdater(VARIANT, MODEL, reach_update="soft")
+    belief = _prior()
+    mean = belief.truncated_mean[1]
+    target = mean * MAGNITUDES[1]
+    after = updater.update_from_queries(
+        belief, [_response(1, target, reached_target=True)]
+    )
+    assert after.lower[1] == pytest.approx(mean)
+    assert after.truncated_mean[1] > mean
+    assert np.array_equal(after.mean[[0, 2]], belief.mean[[0, 2]])
+
+
+def test_with_moments():
+    """Tests that the refit truncated Gaussian has the asked moments."""
+    belief = _prior().with_floor(0, 0.8)
+    after = belief.with_moments(0, 0.86, 0.03)
+    assert after.truncated_mean[0] == pytest.approx(0.86, abs=1e-4)
+    assert after.truncated_stddev[0] == pytest.approx(0.03, abs=1e-4)
+    assert after.lower[0] == belief.lower[0]
+
+
+@pytest.mark.parametrize("reach_update", ["answer", "soft"])
+def test_reach_never_excludes_the_person(reach_update):
+    """Tests that answered queries near the limit never floor above the true limit,
+    while flooring at the mean short fall does."""
+    theta = np.array([0.85, 1.05, 0.95])
+    rng = np.random.default_rng(0)
+    fixed = RangeOfMotionBeliefUpdater(VARIANT, MODEL, reach_update=reach_update)
+    old = RangeOfMotionBeliefUpdater(VARIANT, MODEL, reach_update="mean_short_fall")
+    belief = old_belief = _prior()
+    for i in range(60):
+        motion = i % 3
+        target = theta[motion] * MAGNITUDES[motion] + rng.uniform(-0.3, 0.0)
+        datum = _ask(theta, motion, target, rng)
+        belief = fixed.update_from_queries(belief, [datum])
+        old_belief = old.update_from_queries(old_belief, [datum])
+    assert np.all(belief.lower <= theta)
+    assert np.any(old_belief.lower > theta)
+    assert np.all(np.abs(belief.truncated_mean - theta) < 0.05)
