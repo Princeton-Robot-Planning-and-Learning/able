@@ -1,0 +1,3 @@
+defaults:
+  - two_link_arm_sampled/deliberate_practice@_here_
+  - _self_

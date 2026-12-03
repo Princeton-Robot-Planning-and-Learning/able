@@ -27,6 +27,7 @@ APPROACH_TO_DISPLAY_NAME = {
     "belief_coverage": "Belief coverage",
     "current_belief": "Current belief only",
     "deliberate_practice": "Deliberate practice",
+    "new_deliberate_practice": "Deliberate practice (faithful)",
     "dreaming": "Dreaming",
     "one_step_greedy": "One-step greedy",
     "prior_only": "Prior only (first sleep)",

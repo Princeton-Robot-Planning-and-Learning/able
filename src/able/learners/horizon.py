@@ -15,7 +15,13 @@ from scipy.optimize import Bounds, LinearConstraint, milp
 from scipy.sparse import lil_matrix
 
 from able.beliefs.base import Belief
-from able.learners.allocation import ALLOCATION_RULES, get_equal_features_transfer
+from able.learners.allocation import (
+    ALLOCATION_RULES,
+    INDEPENDENT_RULES,
+    CompetenceModel,
+    allocate_by_gains,
+    get_equal_features_transfer,
+)
 from able.learners.belief_sources import BeliefSource
 from able.structs import HiddenParamsType, PlannerParamsType
 
@@ -296,7 +302,10 @@ class HorizonAllocationSource(BeliefSource[HiddenParamsType, PlannerParamsType])
     they were spent on. one_step_greedy has the same candidates and tiers as
     transfer_practice but gives each unit to the belief where it buys the most by
     itself (see allocate_one_unit_at_a_time()). What earlier sleeps trained counts
-    too.
+    too. new_deliberate_practice has deliberate_practice's candidates and transfer
+    but predicts each day's success with a CompetenceModel over the model's
+    run_length tasks (see allocate_by_gains()), which the learner's measurements
+    after each sleep update.
     """
 
     def __init__(
@@ -316,6 +325,7 @@ class HorizonAllocationSource(BeliefSource[HiddenParamsType, PlannerParamsType])
         self._dreams_per_unit = dreams_per_unit
         self._trained_features: list[NDArray[np.float64]] = []
         self._schedule: list[Belief[HiddenParamsType]] = []
+        self._competence = CompetenceModel(model.independent_transfer, model.run_length)
 
     @property
     def num_draws(self) -> int:
@@ -326,6 +336,16 @@ class HorizonAllocationSource(BeliefSource[HiddenParamsType, PlannerParamsType])
     def draws_in_workers(self) -> bool:
         """Whether the candidate source's draws may be made in workers."""
         return self._candidate_source.draws_in_workers
+
+    @property
+    def checks_competence(self) -> bool:
+        return self._rule == "new_deliberate_practice"
+
+    def observe_competence(
+        self, beliefs: Sequence[Belief[HiddenParamsType]], successes: Sequence[float]
+    ) -> None:
+        features = np.array([self._model.get_features(b) for b in beliefs])
+        self._competence.update(features, np.asarray(successes, dtype=np.float64))
 
     def draw(
         self,
@@ -381,7 +401,7 @@ class HorizonAllocationSource(BeliefSource[HiddenParamsType, PlannerParamsType])
         weights /= np.maximum(weights.sum(axis=1, keepdims=True), 1.0)
         beliefs: list[Belief[HiddenParamsType]] = [dreams[i].belief for i in first]
         candidates = nodes
-        if self._rule != "deliberate_practice" and self._model.between is not None:
+        if self._rule not in INDEPENDENT_RULES and self._model.between is not None:
             extra = [
                 self._model.between(beliefs[a], beliefs[b])
                 for a in range(len(beliefs))
@@ -426,7 +446,15 @@ class HorizonAllocationSource(BeliefSource[HiddenParamsType, PlannerParamsType])
             values=[t.value for t in tiers],
             run_length=self._model.run_length,
         )
-        if self._rule == "one_step_greedy":
+        if self._rule == "new_deliberate_practice":
+            units = allocate_by_gains(
+                weights,
+                self._model.independent_transfer(nodes, candidates),
+                self._competence.get_gains(nodes, len(weights) * num_iterations),
+                num_iterations,
+                _MIN_NEED,
+            )
+        elif self._rule == "one_step_greedy":
             units = allocate_one_unit_at_a_time(problem, num_iterations)
         else:
             units = allocate_nights(problem, num_iterations)

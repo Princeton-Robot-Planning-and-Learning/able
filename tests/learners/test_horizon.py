@@ -211,3 +211,21 @@ def test_greedy_counts_transfer_between_days():
     )
     schedule = source.choose_all(dreams, 4, _make_belief(0.0))
     assert {float(b.intervals[0, 0]) for b in schedule} == {1.0}
+
+
+def test_new_deliberate_practice_follows_measured_competence():
+    """new_deliberate_practice trains a day type until the planner is measured to
+    solve its tasks."""
+    dreams = _make_dreams([(0, 0.0)], 6) + _make_dreams([(0, 5.0)], 2)
+    source = HorizonAllocationSource(
+        HorizonSource(CurrentBeliefSource(), _shift, 3),
+        _make_model(4, [(1, 1.0)]),
+        "new_deliberate_practice",
+        4,
+        2,
+    )
+    first = source.choose_all(dreams, 4, _make_belief(0.0))
+    assert {float(b.intervals[0, 0]) for b in first} == {0.0}
+    source.observe_competence(first, [1.0] * 4)
+    second = source.choose_all(dreams, 4, _make_belief(0.0))
+    assert {float(b.intervals[0, 0]) for b in second} == {5.0}

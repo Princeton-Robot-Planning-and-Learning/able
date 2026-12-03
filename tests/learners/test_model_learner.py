@@ -16,6 +16,7 @@ from able.learners.belief_sources import CurrentBeliefSource, PriorSource
 from able.learners.model_learner import ModelLearner
 from able.models.base import Dataset
 from able.models.exact_match_cache import ExactMatchCache
+from able.parallel import SerialPool, WorkerContext
 from able.planners.random_shooting import (
     RandomShootingParams,
     RandomShootingPlanner,
@@ -243,3 +244,40 @@ def test_keep_only_last_sleep():
     size = len(learner.dataset)
     learner.learn(prior, params, Budget(max_iterations=2), rng)
     assert len(learner.dataset) == size
+
+
+class _CheckingSource(PriorSource):
+    """A prior source that asks for the learner's competence checks and keeps
+    them."""
+
+    def __init__(self, prior: IntervalBelief) -> None:
+        super().__init__(prior)
+        self.observed: list = []
+
+    @property
+    def checks_competence(self) -> bool:
+        return True
+
+    def observe_competence(self, beliefs, successes) -> None:
+        self.observed.append((list(beliefs), list(successes)))
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_learner_reports_competence(parallel):
+    """Tests that after each sleep the learner reports, for every unit, the share
+    of its training tasks that the refit planner solves."""
+    planner = _make_planner()
+    prior = IntervalBelief(JOINT_LIMIT_PRIOR)
+    source = _CheckingSource(prior)
+    learner: ModelLearner = ModelLearner(
+        planner, FiniteTaskDistribution(TASKS), source, Budget(), refit="per_sleep"
+    )
+    pool = SerialPool(WorkerContext(None, planner, learner)) if parallel else None
+    rng = np.random.default_rng(0)
+    learner.learn(
+        prior, planner.get_default_params(), Budget(max_iterations=2), rng, pool
+    )
+    assert len(source.observed) == 1
+    beliefs, successes = source.observed[0]
+    assert beliefs == [prior, prior]
+    assert all(0.0 <= s <= 1.0 for s in successes)

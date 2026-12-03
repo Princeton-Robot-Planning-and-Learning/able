@@ -94,6 +94,20 @@ class BeliefSource(ABC, Generic[HiddenParamsType, PlannerParamsType]):
             for i in range(num_iterations)
         ]
 
+    @property
+    def checks_competence(self) -> bool:
+        """Whether the learner should report, after each sleep's refit, how well
+        the planner solves each iteration's training tasks (see
+        observe_competence())."""
+        return False
+
+    def observe_competence(
+        self, beliefs: Sequence[Belief[HiddenParamsType]], successes: Sequence[float]
+    ) -> None:
+        """Take each iteration's training belief and the share of its training
+        tasks that the refit planner solved."""
+        del beliefs, successes  # unused because the source does not check
+
 
 class CurrentBeliefSource(BeliefSource[HiddenParamsType, PlannerParamsType]):
     """Trains under the robot's current belief, never anticipating belief
