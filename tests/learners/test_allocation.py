@@ -10,9 +10,12 @@ from able.beliefs.interval import IntervalBelief
 from able.learners.allocation import (
     AllocationModel,
     AllocationSource,
+    CompetenceModel,
     _Problem,
     allocate,
+    allocate_by_gains,
     get_cliff_gain,
+    get_competence_gain,
     get_diminishing_gain,
     get_equal_features_transfer,
     get_ramp_gain,
@@ -242,3 +245,50 @@ def test_forgetting_and_independent_transfer():
     )
     schedule = independent.choose_all([_point(v) for v in dreams], 2, _point(7.0))
     assert len(schedule) == 2
+
+
+def test_competence_gain_splits_units_evenly():
+    """Tests that units spread evenly over the tasks and each raises its task's
+    competence by the rate, up to 1."""
+    gains = get_competence_gain(np.array(0.1), 0.3, 2, np.array([0, 1, 2, 3, 9]))
+    np.testing.assert_allclose(gains, [0.01, 0.04, 0.16, 0.28, 1.0])
+
+
+def test_allocation_by_gains_is_a_knapsack():
+    """Tests that units finish the belief they serve best, where one unit at a
+    time would split them, and that a later night's units serve later days."""
+    gains = np.array([[0.0, 0.1, 1.0], [0.0, 0.5, 0.5]])
+    units = allocate_by_gains(np.array([[0.6, 0.4]]), np.eye(2), gains, 2)
+    np.testing.assert_array_equal(units, [2, 0])
+    weights = np.array([[0.0, 1.0], [1.0, 0.0]])
+    gains = np.array([[0.0, 0.0, 1.0, 1.0, 1.0]] * 2)
+    np.testing.assert_array_equal(
+        allocate_by_gains(weights, np.eye(2), gains, 2), [0, 2]
+    )
+
+
+def test_new_deliberate_practice_follows_measured_competence():
+    """Tests that a belief stops getting units once the planner is measured to
+    solve its tasks."""
+    dreams = [0.0, 0.0, 0.0, 0.0, 5.0, 5.0, 9.0, 9.0]
+    source = _source("new_deliberate_practice", dreams)
+    assert source.checks_competence
+    assert not _source("deliberate_practice", dreams).checks_competence
+    schedule = source.choose_all([_point(v) for v in dreams], 2, _point(0.0))
+    assert [b.intervals[0, 0] for b in schedule] == [0.0, 0.0]
+    source.observe_competence(schedule, [1.0, 1.0])
+    schedule = source.choose_all([_point(v) for v in dreams], 2, _point(0.0))
+    assert {b.intervals[0, 0] for b in schedule} <= {5.0, 9.0}
+
+
+def test_competence_model_measures_trained_beliefs():
+    """Tests that a trained belief's competence counts its untrained tasks as
+    before, and that the rate moves toward the measured gain per unit."""
+    model = CompetenceModel(get_equal_features_transfer, 4)
+    model.update(np.array([[0.0], [0.0]]), np.array([1.0, 0.5]))
+    expected = (1.5 + 2 * 0.001) / 4
+    np.testing.assert_allclose(model.get(np.array([[0.0], [1.0]])), [expected, 0.001])
+    gain = (expected - 0.001) * 4 / 2
+    assert model.rate == pytest.approx(0.75 * 0.2 + 0.25 * gain)
+    model.forget()
+    np.testing.assert_allclose(model.get(np.array([[0.0]])), [0.001])

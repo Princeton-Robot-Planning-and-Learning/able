@@ -14,6 +14,8 @@ The rules differ in how they split the units:
   units at a time, then moves units between beliefs while that helps.
 - deliberate_practice does the same but assumes that units at one belief buy
   nothing at any other, as Deliberate Practice assumes for skills.
+- new_deliberate_practice also ignores transfer and follows Deliberate Practice's
+  competence model (see CompetenceModel and allocate_by_gains()).
 - one_step_greedy gives each unit to the belief where one more unit buys the
   most, counting transfer.
 """
@@ -24,16 +26,31 @@ from typing import Any, Callable, Sequence
 import numpy as np
 from numpy.typing import NDArray
 from scipy.optimize import Bounds, LinearConstraint, milp
+from scipy.sparse import lil_matrix
 
 from able.beliefs.base import Belief
 from able.learners.belief_sources import BeliefSource
 from able.structs import HiddenParamsType, PlannerParamsType
 
-ALLOCATION_RULES = ("transfer_practice", "deliberate_practice", "one_step_greedy")
+ALLOCATION_RULES = (
+    "transfer_practice",
+    "deliberate_practice",
+    "new_deliberate_practice",
+    "one_step_greedy",
+)
+# Rules that count units only toward the belief they trained.
+INDEPENDENT_RULES = ("deliberate_practice", "new_deliberate_practice")
 COMBINE_RULES = ("sum", "max")
 
 # Gains closer than this count as equal.
 _TOLERANCE = 1e-9
+# Deliberate Practice's competence before practice and rate of improvement per
+# unit, and the weight of a new measurement in the rate's running average.
+_START_COMPETENCE = 0.001
+_START_RATE = 0.2
+_RATE_STEP = 0.25
+# Cap on the search for an allocation, in branch-and-bound nodes.
+_MAX_PLANNING_NODES = 1000
 
 
 def get_equal_features_transfer(
@@ -150,6 +167,161 @@ def make_moment_transfer(
         )
 
     return transfer
+
+
+def get_competence_gain(
+    competence: NDArray[np.float64],
+    rate: float,
+    num_tasks: int,
+    units: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """The chance that all num_tasks tasks succeed after the units, split as evenly
+    as possible among them: prod_k min(1, competence + rate * units_k)."""
+    units = np.floor(np.asarray(units, dtype=np.float64) + _TOLERANCE)
+    each = np.floor(units / num_tasks)
+    extra = units - each * num_tasks
+    more = np.minimum(1.0, competence + rate * (each + 1.0))
+    fewer = np.minimum(1.0, competence + rate * each)
+    return more**extra * fewer ** (num_tasks - extra)
+
+
+class CompetenceModel:
+    """Deliberate Practice's competence model (Vats et al., Eq. 2) for beliefs.
+
+    A belief's num_tasks tasks each succeed with its competence: the success
+    measured after the last sleep that trained a belief transferring fully to it,
+    or _START_COMPETENCE before any. Each unit raises a task's competence by
+    rate, a running average of the measured gains per unit."""
+
+    def __init__(
+        self,
+        transfer: Callable[
+            [NDArray[np.float64], NDArray[np.float64]], NDArray[np.float64]
+        ],
+        num_tasks: int,
+    ) -> None:
+        assert num_tasks > 0, "Need a task"
+        self._transfer = transfer
+        self._num_tasks = num_tasks
+        self._competence: dict[tuple[float, ...], float] = {}
+        self.rate = _START_RATE
+
+    def get(self, features: NDArray[np.float64]) -> NDArray[np.float64]:
+        """The competence at each row of features."""
+        start = np.full(len(features), _START_COMPETENCE)
+        if not self._competence:
+            return start
+        full = self._transfer(features, np.array(list(self._competence)))
+        measured = np.array(list(self._competence.values()))[None, :]
+        return np.maximum(
+            start, np.where(full >= 1.0 - _TOLERANCE, measured, 0.0).max(axis=1)
+        )
+
+    def get_gains(
+        self, features: NDArray[np.float64], max_units: int
+    ) -> NDArray[np.float64]:
+        """gains[i, a]: the predicted success at row i of features after a units."""
+        return get_competence_gain(
+            self.get(features)[:, None],
+            self.rate,
+            self._num_tasks,
+            np.arange(max_units + 1, dtype=np.float64)[None, :],
+        )
+
+    def update(
+        self, features: NDArray[np.float64], successes: NDArray[np.float64]
+    ) -> None:
+        """Measure each trained belief's competence from one row of features and
+        the share of training tasks the refit planner solved per unit, with its
+        untrained tasks unchanged, and move the rate toward the gain per unit."""
+        rows, inverse = np.unique(features, axis=0, return_inverse=True)
+        inverse = np.asarray(inverse).reshape(-1)
+        before = self.get(rows)
+        for i, row in enumerate(rows):
+            units = int(np.sum(inverse == i))
+            untrained = max(self._num_tasks - units, 0) * before[i]
+            after = (successes[inverse == i].sum() + untrained) / max(
+                self._num_tasks, units
+            )
+            gain = max(after - before[i], 0.0) * self._num_tasks / units
+            self.rate = (1.0 - _RATE_STEP) * self.rate + _RATE_STEP * gain
+            self._competence[tuple(row)] = after
+
+    def forget(self) -> None:
+        """Return every belief to the starting competence, keeping the rate."""
+        self._competence = {}
+
+
+def allocate_by_gains(
+    weights: NDArray[np.float64],
+    kernel: NDArray[np.float64],
+    gains: NDArray[np.float64],
+    num_units: int,
+    min_need: float = 0.0,
+) -> NDArray[np.int64]:
+    """Tonight's units at each candidate, from the split of every coming night's
+    num_units that maximizes sum_{d,i} weights[d, i] * gains[i, a_di].
+
+    weights[d, i] is the need of belief i on day d, kernel[i, j] how much a unit
+    at candidate j counts at belief i, and a unit in night n counts toward days
+    d >= n. a_di is a level of units, chosen with a binary z per level, no more
+    than the units counting at i by day d, so the program is linear (a
+    multiple-choice knapsack). Only needs above min_need enter it. Units left
+    over go where they count toward the most need."""
+    num_days, num_beliefs = weights.shape
+    num_candidates = kernel.shape[1]
+    needs = [
+        (d, i)
+        for d in range(num_days)
+        for i in range(num_beliefs)
+        if weights[d, i] > min_need
+    ]
+    num_units_vars = num_days * num_candidates
+    levels = []
+    for d, i in needs:
+        best = int(np.argmax(gains[i] >= gains[i].max() - _TOLERANCE))
+        levels.append(np.arange(min((d + 1) * num_units, best) + 1))
+    starts = num_units_vars + np.cumsum([0] + [len(a) for a in levels])
+    num_vars = int(starts[-1])
+    matrix = lil_matrix((2 * len(needs) + num_days, num_vars))
+    lower = np.full(matrix.shape[0], -np.inf)
+    upper = np.zeros(matrix.shape[0])
+    cost = np.zeros(num_vars)
+    for k, ((d, i), a) in enumerate(zip(needs, levels)):
+        z = slice(starts[k], starts[k + 1])
+        matrix[2 * k, z] = 1.0
+        lower[2 * k] = upper[2 * k] = 1.0
+        matrix[2 * k + 1, z] = a
+        matrix[2 * k + 1, : (d + 1) * num_candidates] = np.tile(-kernel[i], d + 1)
+        cost[z] = -weights[d, i] * gains[i, a]
+    for n in range(num_days):
+        matrix[2 * len(needs) + n, n * num_candidates : (n + 1) * num_candidates] = 1.0
+        upper[2 * len(needs) + n] = num_units
+    integrality = np.ones(num_vars)
+    integrality[num_candidates:num_units_vars] = 0
+    result = milp(
+        c=cost,
+        constraints=LinearConstraint(matrix.tocsr(), lower, upper),
+        integrality=integrality,
+        bounds=Bounds(
+            0.0,
+            np.concatenate(
+                [np.full(num_units_vars, num_units), np.ones(num_vars - num_units_vars)]
+            ),
+        ),
+        options={"node_limit": _MAX_PLANNING_NODES, "mip_rel_gap": 0.005},
+    )
+    units = (
+        np.zeros(num_candidates)
+        if result.x is None
+        else np.round(result.x[:num_candidates])
+    )
+    reach = weights.sum(axis=0) @ kernel
+    while units.sum() > num_units:
+        units[np.argmax(units)] -= 1
+    while units.sum() < num_units:
+        units[np.argmax(reach - 1e-3 * units)] += 1
+    return units.astype(np.int64)
 
 
 @dataclass
@@ -356,6 +528,10 @@ class AllocationSource(BeliefSource[HiddenParamsType, PlannerParamsType]):
 
     The candidate source, usually an ImaginedNextBeliefSource, sees
     num_units * dreams_per_unit iterations per sleep, numbered from 1.
+
+    new_deliberate_practice instead predicts gains with a CompetenceModel over
+    the model's run_length tasks (1 without one), which the learner's
+    measurements after each sleep update.
     """
 
     def __init__(
@@ -378,6 +554,9 @@ class AllocationSource(BeliefSource[HiddenParamsType, PlannerParamsType]):
         self._trained_features: list[NDArray[np.float64]] = []
         self._trained_units: list[int] = []
         self._schedule: list[Belief[HiddenParamsType]] = []
+        self._competence = CompetenceModel(
+            model.independent_transfer, int(model.run_length or 1)
+        )
 
     @property
     def num_draws(self) -> int:
@@ -388,6 +567,16 @@ class AllocationSource(BeliefSource[HiddenParamsType, PlannerParamsType]):
     def draws_in_workers(self) -> bool:
         """Whether the candidate source's draws may be made in workers."""
         return self._candidate_source.draws_in_workers
+
+    @property
+    def checks_competence(self) -> bool:
+        return self._rule == "new_deliberate_practice"
+
+    def observe_competence(
+        self, beliefs: Sequence[Belief[HiddenParamsType]], successes: Sequence[float]
+    ) -> None:
+        features = np.array([self._model.get_features(b) for b in beliefs])
+        self._competence.update(features, np.asarray(successes, dtype=np.float64))
 
     def draw(
         self,
@@ -441,9 +630,19 @@ class AllocationSource(BeliefSource[HiddenParamsType, PlannerParamsType]):
                 candidates = np.vstack([candidates, current])
                 weights = np.append(weights, 0.0)
                 beliefs.append(belief)
-        problem = self._make_problem(candidates, weights)
-        units = allocate(problem, num_iterations, self._rule)
-        order = np.lexsort((-problem.weights, -units))
+        if self._rule == "new_deliberate_practice":
+            if not self._remember_training:
+                self._competence.forget()
+            units = allocate_by_gains(
+                weights[None, :],
+                self._transfer(candidates, candidates),
+                self._competence.get_gains(candidates, num_iterations),
+                num_iterations,
+            )
+        else:
+            problem = self._make_problem(candidates, weights)
+            units = allocate(problem, num_iterations, self._rule)
+        order = np.lexsort((-weights, -units))
         schedule = []
         for j in order:
             if units[j] > 0:
@@ -455,7 +654,7 @@ class AllocationSource(BeliefSource[HiddenParamsType, PlannerParamsType]):
     def _transfer(
         self, a: NDArray[np.float64], b: NDArray[np.float64]
     ) -> NDArray[np.float64]:
-        if self._rule == "deliberate_practice":
+        if self._rule in INDEPENDENT_RULES:
             return self._model.independent_transfer(a, b)
         return self._model.transfer(a, b)
 

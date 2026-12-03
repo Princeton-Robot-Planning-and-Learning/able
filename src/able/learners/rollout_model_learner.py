@@ -104,3 +104,26 @@ class RolloutModelLearner(
                 )
             )
         return Dataset.concatenate(examples)
+
+    def check_tasks(
+        self,
+        tasks: Sequence[Any],
+        belief: Belief[HiddenParamsType],
+        params: PlannerParamsType,
+        rng: np.random.Generator,
+    ) -> float:
+        """The share of the tasks, each a pair of a task and hidden parameters,
+        whose episodes reach the goal, planned with the parameters the planner
+        plans with when awake."""
+        solved = 0
+        for task, hidden_params in tasks:
+            env = SimulatedEnvironment(self._env_model, hidden_params, rng)
+            try:
+                policy = self._planner.plan(
+                    task, belief, params, self._planning_budget, rng
+                )
+                trajectory = run_episode(env, task, policy)
+            except PlanningFailure:
+                continue
+            solved += int(env.check_goal(task, trajectory.states[-1]))
+        return solved / max(len(tasks), 1)

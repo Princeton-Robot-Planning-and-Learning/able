@@ -118,17 +118,21 @@ class ModelLearner(
             )
         start_time = time.perf_counter()
         num_iterations = 0
+        units = []
         while not budget.is_exhausted(time.perf_counter() - start_time, num_iterations):
             num_iterations += 1
             training_belief = self._belief_source.get_training_belief(
                 num_iterations, belief, params, rng
             )
-            examples = self.plan_training_tasks(training_belief, params, rng)
+            tasks = self.draw_training_tasks(training_belief, rng)
+            units.append((tasks, training_belief))
+            examples = self.plan_tasks(tasks, training_belief, params, rng)
             self._dataset = Dataset.concatenate([self._dataset, examples])
             if self._refit == "per_iteration":
                 params = self._fit(params)
         if self._refit == "per_sleep":
             params = self._fit(params)
+        self._report_competence(units, params, rng)
         return params
 
     def _learn_in_parallel(
@@ -163,7 +167,45 @@ class ModelLearner(
             ],
         )
         self._dataset = Dataset.concatenate([self._dataset, *examples])
-        return self._fit(params)
+        params = self._fit(params)
+        self._report_competence(list(zip(tasks, training_beliefs)), params, rng, pool)
+        return params
+
+    def _report_competence(
+        self,
+        units: Sequence[tuple[list[Any], Belief[HiddenParamsType]]],
+        params: PlannerParamsType,
+        rng: np.random.Generator,
+        pool: WorkerPool | None = None,
+    ) -> None:
+        """Tell the belief source the share of each unit's training tasks that
+        the refit planner solves, if it checks."""
+        if not self._belief_source.checks_competence or not units:
+            return
+        jobs = [(t, b, params, r) for (t, b), r in zip(units, rng.spawn(len(units)))]
+        if pool is None:
+            successes = [self.check_tasks(*job) for job in jobs]
+        else:
+            successes = pool.map(_check_tasks_in_worker, jobs)
+        self._belief_source.observe_competence([b for _, b in units], successes)
+
+    def check_tasks(
+        self,
+        tasks: Sequence[Any],
+        belief: Belief[HiddenParamsType],
+        params: PlannerParamsType,
+        rng: np.random.Generator,
+    ) -> float:
+        """The share of the tasks the planner plans within the planning budget
+        under the belief, with the parameters it plans with when awake."""
+        solved = 0
+        for task in tasks:
+            try:
+                self._planner.plan(task, belief, params, self._planning_budget, rng)
+            except PlanningFailure:
+                continue
+            solved += 1
+        return solved / max(len(tasks), 1)
 
     def _fit(self, params: PlannerParamsType) -> PlannerParamsType:
         if len(self._dataset) == 0:
@@ -250,3 +292,16 @@ def _plan_tasks_in_worker(
     learner = context.learner
     assert isinstance(learner, ModelLearner), "The worker's learner trains a model"
     return learner.plan_tasks(tasks, belief, params, rng)
+
+
+def _check_tasks_in_worker(
+    context: WorkerContext,
+    tasks: Sequence[Any],
+    belief: Belief[Any],
+    params: Any,
+    rng: np.random.Generator,
+) -> float:
+    """A worker's check_tasks(), with its own copy of the learner."""
+    learner = context.learner
+    assert isinstance(learner, ModelLearner), "The worker's learner trains a model"
+    return learner.check_tasks(tasks, belief, params, rng)

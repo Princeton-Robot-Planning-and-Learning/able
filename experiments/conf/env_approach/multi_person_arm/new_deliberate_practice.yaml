@@ -1,0 +1,3 @@
+defaults:
+  - multi_person_arm/deliberate_practice@_here_
+  - _self_

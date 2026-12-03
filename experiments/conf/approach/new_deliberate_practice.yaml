@@ -1,0 +1,7 @@
+# deliberate_practice with Deliberate Practice's competence model (see
+# learners/allocation.py).
+defaults:
+  - deliberate_practice
+  - _self_
+
+rule: new_deliberate_practice
