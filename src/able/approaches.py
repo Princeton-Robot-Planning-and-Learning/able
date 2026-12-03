@@ -1136,22 +1136,33 @@ def make_bin_transfer(steps: int) -> Transfer:
 
 
 def _make_calendar_parts(
-    domain: CalendarArmDomain, key_resolution: float, awake_batch_size: int
+    domain: CalendarArmDomain,
+    key_resolution: float,
+    awake_batch_size: int,
+    kernel_replay: bool = False,
 ) -> tuple[TwoLinkArmModel, CalendarTaskDistribution, RandomShootingPlanner]:
     """The model, the calendar's task distribution, and the planner, whose plan
-    cache holds one plan per exercise and day type and lends the nearest day's."""
+    cache holds one plan per exercise and day type and lends the nearest day's,
+    or with kernel_replay, whose model averages the exercise's stored plans with
+    the most weight on days within about key_resolution, as in the limb calendar."""
     env_model, tasks = domain.env_model, domain.task_distribution
     assert isinstance(env_model, TwoLinkArmModel)
     assert isinstance(tasks, CalendarTaskDistribution)
+    model: ConditionalModel = ExactMatchCache(
+        key_resolution=(1.0,) + (key_resolution,) * 4,
+        max_per_key=1,
+        max_key_distance=_ANY_KEY_DISTANCE,
+        num_exact_dims=1,
+    )
+    if kernel_replay:
+        model = KernelRegressor(
+            bandwidths=(_EXERCISE_BANDWIDTH,) + (key_resolution,) * 4,
+            prior_weight=_PLAN_PRIOR_WEIGHT,
+        )
     params = RandomShootingParams(
         batch_size=awake_batch_size,
         num_proposals=1,
-        model=ExactMatchCache(
-            key_resolution=(1.0,) + (key_resolution,) * 4,
-            max_per_key=1,
-            max_key_distance=_ANY_KEY_DISTANCE,
-            num_exact_dims=1,
-        ),
+        model=model,
         training_search=TrainingSearch(),
     )
     planner = RandomShootingPlanner(env_model, params, get_exercise_features)
@@ -1203,12 +1214,13 @@ def _make_calendar_robot(
     execution_budget: Budget | None = None,
     planning_budget: Budget | None = None,
     recorder: CycleRecorder[ArmArray, ArmTask, ArmArray] | None = None,
+    kernel_replay: bool = False,
 ) -> ArmRobot:
     """A robot for the calendar arm whose learner trains under
     make_source(dreamer, tasks), or never learns if make_source is None. With the
     three budgets, the dreamer imagines a day with the robot's own parts."""
     env_model, tasks, planner = _make_calendar_parts(
-        domain, key_resolution, awake_batch_size
+        domain, key_resolution, awake_batch_size, kernel_replay
     )
     updater = JointLimitBeliefUpdater()
     gatherer = BisectLimitGatherer(updater)
@@ -1243,6 +1255,7 @@ def make_calendar_scratch_robot(
     awake_batch_size: int = 1,
     num_training_tasks: int = 1,
     training_iterations: int = 40,
+    kernel_replay: bool = False,
     recorder: CycleRecorder[ArmArray, ArmTask, ArmArray] | None = None,
 ) -> ArmRobot:
     """A robot for the calendar arm that plans from scratch and never learns."""
@@ -1254,6 +1267,7 @@ def make_calendar_scratch_robot(
         num_training_tasks,
         training_iterations,
         recorder=recorder,
+        kernel_replay=kernel_replay,
     )
 
 
@@ -1265,6 +1279,7 @@ def make_calendar_current_belief_robot(
     awake_batch_size: int = 1,
     num_training_tasks: int = 1,
     training_iterations: int = 40,
+    kernel_replay: bool = False,
     recorder: CycleRecorder[ArmArray, ArmTask, ArmArray] | None = None,
 ) -> ArmRobot:
     """A robot for the calendar arm whose units all train under its forecast
@@ -1279,6 +1294,7 @@ def make_calendar_current_belief_robot(
         num_training_tasks,
         training_iterations,
         recorder=recorder,
+        kernel_replay=kernel_replay,
     )
 
 
@@ -1292,6 +1308,7 @@ def make_calendar_dreaming_robot(
     awake_batch_size: int = 1,
     num_training_tasks: int = 1,
     training_iterations: int = 40,
+    kernel_replay: bool = False,
     recorder: CycleRecorder[ArmArray, ArmTask, ArmArray] | None = None,
 ) -> ArmRobot:
     """A robot for the calendar arm that trains under the beliefs it dreams of
@@ -1307,6 +1324,7 @@ def make_calendar_dreaming_robot(
         execution_budget,
         planning_budget,
         recorder,
+        kernel_replay,
     )
 
 
@@ -1321,6 +1339,7 @@ def make_calendar_belief_coverage_robot(
     awake_batch_size: int = 1,
     num_training_tasks: int = 1,
     training_iterations: int = 40,
+    kernel_replay: bool = False,
     recorder: CycleRecorder[ArmArray, ArmTask, ArmArray] | None = None,
 ) -> ArmRobot:
     """A robot for the calendar arm that trains under the farthest of num_candidates
@@ -1341,6 +1360,7 @@ def make_calendar_belief_coverage_robot(
         execution_budget,
         planning_budget,
         recorder,
+        kernel_replay,
     )
 
 
@@ -1359,6 +1379,7 @@ def make_calendar_allocation_robot(
     awake_batch_size: int = 1,
     num_training_tasks: int = 1,
     training_iterations: int = 40,
+    kernel_replay: bool = False,
     recorder: CycleRecorder[ArmArray, ArmTask, ArmArray] | None = None,
 ) -> ArmRobot:
     """A robot for the calendar arm that splits each sleep's num_units among
@@ -1407,6 +1428,7 @@ def make_calendar_allocation_robot(
         execution_budget,
         planning_budget,
         recorder,
+        kernel_replay,
     )
 
 
