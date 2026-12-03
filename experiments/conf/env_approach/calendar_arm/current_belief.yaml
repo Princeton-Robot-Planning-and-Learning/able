@@ -5,3 +5,4 @@ num_training_tasks: 1
 training_iterations: 40
 # Train for this many days ahead: 0 is today.
 days_ahead: 0
+kernel_replay: ${kernel_replay}

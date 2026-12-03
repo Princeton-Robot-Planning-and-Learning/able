@@ -10,3 +10,4 @@ horizon: 7
 tier_values: [1.0, 0.82, 0.57, 0.29]
 # Dreams per unit of the sleep, which estimate where the robot will plan.
 dreams_per_unit: 16
+kernel_replay: ${kernel_replay}

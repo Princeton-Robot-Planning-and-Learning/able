@@ -782,6 +782,15 @@ def test_make_calendar_robots():
         "greedy": lambda d: make_calendar_allocation_robot(
             d, num_units=2, rule="one_step_greedy", horizon=3, **common
         ),
+        "new_deliberate_kernel": lambda d: make_calendar_allocation_robot(
+            d,
+            num_units=2,
+            rule="new_deliberate_practice",
+            horizon=3,
+            kernel_replay=True,
+            **common,
+        ),
+        "scratch_kernel": lambda d: make_calendar_scratch_robot(d, kernel_replay=True),
     }
     for make in makers.values():
         domain = make_calendar_arm_domain(0, routine_size=2)

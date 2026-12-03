@@ -32,3 +32,7 @@ budgets:
   planning:
     max_iterations: 1
 num_cycles: 28
+# Whether the awake planner follows a kernel regression model's prediction of an
+# exercise's plan from its stored plans, as in the limb calendar, rather than the
+# nearest stored plan.
+kernel_replay: false
